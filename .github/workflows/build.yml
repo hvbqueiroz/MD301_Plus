@@ -6,11 +6,6 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
-    inputs:
-      replace_store_draft:
-        description: 'Optional: exact pending Store draft ID to discard and replace'
-        type: string
-        required: false
 
 permissions:
   contents: read
@@ -43,15 +38,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Installing Inno Setup failed.' }
           }
 
-      - name: Build, run unit tests, and build the installer and Store package
-        env:
-          # Public Store identity values from Partner Center (Settings > Secrets and variables > Actions > Variables).
-          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
-          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
-          STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
-        run: |
-          .\build.ps1 -Test -Installer -Package -PackageIdentityName $env:STORE_IDENTITY_NAME `
-            -PackagePublisher $env:STORE_PUBLISHER -PackagePublisherDisplayName $env:STORE_PUBLISHER_DISPLAY_NAME
+      - name: Build the app and installer and run unit tests
+        run: .\build.ps1 -Test -Installer
 
       - name: Check the tag matches the app version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -75,13 +63,6 @@ jobs:
 
       - name: Test the installer
         run: .\tests\Installer.Tests.ps1 -Setup bin\MD301Plus-Setup.exe
-
-      - name: Test the Store package
-        run: .\tests\Package.Tests.ps1 -Package bin\MD301Plus.msix
-
-      - name: Test Store submission without credentials
-        shell: pwsh
-        run: .\tests\StoreSubmission.Tests.ps1 -Package bin\MD301Plus.msix
 
       - name: Keep UI previews
         if: always()
@@ -107,67 +88,6 @@ jobs:
             bin/MD301Plus-Portable.zip
             bin/MD301Plus-SHA256.txt
           if-no-files-found: error
-
-      # Unsigned on purpose: upload it to Partner Center, which signs it for the Microsoft Store.
-      - uses: actions/upload-artifact@v7
-        with:
-          name: MD301Plus-Store
-          path: bin/MD301Plus.msix
-          if-no-files-found: error
-
-  submit-store:
-    name: Submit Microsoft Store update
-    if: >-
-      github.repository == 'hvbqueiroz/MD301_Plus' &&
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      vars.STORE_AUTO_SUBMIT == 'true'
-    needs: build
-    runs-on: windows-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-    environment: microsoft-store
-    concurrency:
-      group: microsoft-store-submission
-      cancel-in-progress: false
-    steps:
-      - name: Check that the push came from a merged pull request
-        id: merge
-        if: github.event_name == 'push'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $merged = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/pulls" --paginate `
-            --jq '.[] | select(.merged_at) | [.base.ref,.merge_commit_sha] | @tsv'
-          if ($LASTEXITCODE -ne 0) { throw 'Could not verify the merged pull request for this push.' }
-          if ("main`t$env:GITHUB_SHA" -in $merged) { 'verified=true' >> $env:GITHUB_OUTPUT }
-          else { Write-Output 'No merged pull request matches this push. Skipping Store submission.' }
-
-      - uses: actions/checkout@v7
-        if: github.event_name == 'workflow_dispatch' || steps.merge.outputs.verified == 'true'
-        with:
-          persist-credentials: false
-
-      - uses: actions/download-artifact@v8
-        if: github.event_name == 'workflow_dispatch' || steps.merge.outputs.verified == 'true'
-        with:
-          name: MD301Plus-Store
-          path: bin
-
-      - name: Submit the verified MSIX for certification
-        if: github.event_name == 'workflow_dispatch' || steps.merge.outputs.verified == 'true'
-        shell: pwsh
-        env:
-          STORE_TENANT_ID: ${{ secrets.STORE_TENANT_ID }}
-          STORE_CLIENT_ID: ${{ secrets.STORE_CLIENT_ID }}
-          STORE_CLIENT_SECRET: ${{ secrets.STORE_CLIENT_SECRET }}
-          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
-          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
-          STORE_REPLACE_DRAFT: ${{ inputs.replace_store_draft }}
-        run: .\.github\Submit-StoreUpdate.ps1 -Package bin\MD301Plus.msix -ReplaceDraftId $env:STORE_REPLACE_DRAFT
 
   release:
     name: Publish release
