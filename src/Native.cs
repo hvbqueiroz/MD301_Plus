@@ -856,7 +856,8 @@ namespace MD301Plus
             {
                 int selected = pendingAction >= 0 && pendingAction == index ? index : -1;
                 pendingButton = 0;
-                Finish(selected);
+                if (selected == RingGeometry.ActionCount) Dispatch(complete, selected);
+                else Finish(selected);
                 // If Windows delivered the press, it must also see the release; otherwise it keeps the button
                 // held down and the action waits for a release that never comes.
                 return !pressReachedWindow;

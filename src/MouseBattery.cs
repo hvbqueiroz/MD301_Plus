@@ -325,7 +325,7 @@ namespace MD301Plus
         {
             if (error == 2 || error == 3 || error == 433 || error == 1167) return BatteryRead.Missing;
             if (error == 121 || error == 1460 || (error == 995 && timedOut)) return BatteryRead.Asleep;
-            throw new Win32Exception(error, "The " + device + " battery query failed (Windows error " + error + ").");
+            throw new Win32Exception(error, "The " + device + " HID query failed (Windows error " + error + ").");
         }
 
         internal static BatteryRead Transfer(bool write, SafeFileHandle handle, byte[] buffer,
@@ -345,7 +345,7 @@ namespace MD301Plus
                 int error = ok ? 0 : Marshal.GetLastWin32Error();
                 bool timedOut = watchdog.Stop();
                 if (!ok) return ClassifyFailure(error, timedOut, device);
-                if (count != buffer.Length) throw new IOException("The " + device + " battery query returned an incomplete HID report.");
+                if (count != buffer.Length) throw new IOException("The " + device + " query returned an incomplete HID report.");
                 return BatteryRead.Ok;
             }
         }

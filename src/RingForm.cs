@@ -4,7 +4,9 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Threading;
 using System.Windows.Forms;
+using Timer = System.Windows.Forms.Timer;
 
 namespace MD301Plus
 {
@@ -15,7 +17,8 @@ namespace MD301Plus
 
         internal static void Draw(Graphics graphics, RingGeometry geometry, IList<RingAction> actions, int hovered, bool preview,
             bool editing = false, int battery = MouseBattery.Unknown, BatteryReading reading = null,
-            bool mediaActive = false, string mouseModel = null)
+            bool mediaActive = false, string mouseModel = null, string pollingText = null, string pollingHint = null,
+            bool pollingInteractive = false)
         {
             if (reading != null) battery = reading.Percent;
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -65,8 +68,21 @@ namespace MD301Plus
                 }
                 float hub = RingGeometry.HubRadius * scale;
                 RectangleF core = new RectangleF(center.X - hub, center.Y - hub, 2 * hub, 2 * hub);
-                graphics.FillEllipse(background, core);
+                bool hubHovered = pollingInteractive && hovered == RingGeometry.ActionCount;
+                graphics.FillEllipse(hubHovered ? surface : background, core);
                 graphics.DrawEllipse(border, core);
+                if (pollingText != null)
+                {
+                    Text(graphics, "POLLING RATE", small, Theme.Accent, new RectangleF(
+                        core.X, center.Y - 32 * scale, core.Width, 16 * scale));
+                    Text(graphics, pollingText, title, Theme.Text, new RectangleF(
+                        core.X, center.Y - 15 * scale, core.Width, 29 * scale));
+                    Text(graphics, pollingHint, small, Theme.Muted, new RectangleF(
+                        core.X + 8 * scale, center.Y + 15 * scale, core.Width - 16 * scale, 16 * scale));
+                    Text(graphics, "Esc closes", small, Theme.Muted, new RectangleF(
+                        core.X, center.Y + 34 * scale, core.Width, 14 * scale));
+                    return;
+                }
                 Text(graphics, mouseModel == RingSettings.G305X ? "G305 X" : "MD301 +", title, Theme.Text, new RectangleF(
                     core.X, center.Y - 29 * scale, core.Width, 28 * scale));
                 Text(graphics, editing ? "YOUR RING" : preview ? mediaActive ? "MEDIA ACTIVE" : "PREVIEW" : "ACTION RING", small, Theme.Accent, new RectangleF(
@@ -153,7 +169,10 @@ namespace MD301Plus
 
     internal sealed class RingForm : Form
     {
+        internal delegate int ReadPollingRate(bool cycle, out bool canCycle);
         private readonly Timer focusTimer;
+        private readonly WindowsFormsSynchronizationContext ui;
+        private readonly ReadPollingRate pollingRate;
         private readonly ToolTip batteryTip = new ToolTip { InitialDelay = 350, AutoPopDelay = 10000 };
         private RingGeometry geometry;
         private RingSettings settings;
@@ -166,6 +185,8 @@ namespace MD301Plus
         private bool preview;
         private bool mediaActive;
         private int generation;
+        private bool pollingHub, pollingBusy, canCycle, pollingFailed;
+        private string pollingText, pollingHint, pollingError;
         internal event Action<RingAction, IntPtr, bool> ActionChosen;
 
         internal int BatteryPercent
@@ -178,8 +199,11 @@ namespace MD301Plus
                 batteryStatus = null;
                 batteryCurrent = true;
                 AccessibleDescription = Description;
-                batteryTip.SetToolTip(this, "");
-                if (Visible) Invalidate();
+                if (Visible)
+                {
+                    UpdateToolTip(Cursor.Position);
+                    Invalidate();
+                }
             }
         }
 
@@ -192,8 +216,11 @@ namespace MD301Plus
                 battery = value == null ? MouseBattery.Unknown : value.Percent;
                 batteryCurrent = value == null || value.IsCurrent;
                 AccessibleDescription = Description;
-                if (batteryTip.GetToolTip(this).Length > 0) batteryTip.SetToolTip(this, value == null ? "" : value.Description);
-                if (Visible) Invalidate();
+                if (Visible)
+                {
+                    UpdateToolTip(Cursor.Position);
+                    Invalidate();
+                }
             }
         }
 
@@ -203,7 +230,7 @@ namespace MD301Plus
             if (current == batteryCurrent) return;
             batteryCurrent = current;
             AccessibleDescription = Description;
-            if (batteryTip.GetToolTip(this).Length > 0) batteryTip.SetToolTip(this, batteryStatus.Description);
+            UpdateToolTip(Cursor.Position);
             Invalidate();
         }
 
@@ -212,14 +239,29 @@ namespace MD301Plus
             get
             {
                 return "Eight actions, clockwise from the top. Press 1 through 8 to choose, or Escape to cancel. " +
-                    (preview ? mediaActive ? "Media controls and Spotify are active; other actions are preview-only. " :
+                    (preview ? mediaActive ? "Media controls and Spotify are active; other outer actions are preview-only. " :
                         "Preview only; no actions will run. " : "") +
+                    (pollingHub ? PollingDescription + " " : "") +
                     (batteryStatus == null ? RingPainter.BatteryDescription(battery) : batteryStatus.Description);
             }
         }
 
-        internal RingForm()
+        private bool PollingInteractive { get { return pollingHub && !pollingBusy && (canCycle || pollingFailed); } }
+        private string PollingDescription
         {
+            get
+            {
+                string text = "Polling rate: " + pollingText.TrimEnd('.') + ".";
+                if (pollingHint != null) text += " " + pollingHint.TrimEnd('.') + ".";
+                if (pollingError != null) text += " " + pollingError.TrimEnd('.') + ".";
+                return text;
+            }
+        }
+
+        internal RingForm(ReadPollingRate pollingRate = null)
+        {
+            this.pollingRate = pollingRate ?? LogitechBatteryReader.PollingRate;
+            ui = new WindowsFormsSynchronizationContext();
             Text = "MD301 Plus action ring";
             AccessibleName = "MD301 Plus action ring";
             AccessibleDescription = Description;
@@ -246,10 +288,22 @@ namespace MD301Plus
 
         protected override AccessibleObject CreateAccessibilityInstance()
         {
-            return new ActionAccessibility(this, 8,
-                delegate(int index) { return settings == null ? "Position " + (index + 1) : settings.Actions[index].Label; },
-                delegate(int index) { return geometry == null ? Rectangle.Empty : Rectangle.Round(geometry.Bubble(index)); },
-                CompleteSelection);
+            return new ActionAccessibility(this, RingGeometry.ActionCount + 1,
+                delegate(int index)
+                {
+                    if (index == RingGeometry.ActionCount) return PollingDescription;
+                    return settings == null ? "Position " + (index + 1) : settings.Actions[index].Label;
+                },
+                delegate(int index)
+                {
+                    if (geometry == null) return Rectangle.Empty;
+                    if (index != RingGeometry.ActionCount) return Rectangle.Round(geometry.Bubble(index));
+                    float radius = RingGeometry.HubRadius * geometry.Scale;
+                    PointF center = geometry.Center;
+                    return Rectangle.Round(new RectangleF(center.X - radius, center.Y - radius, 2 * radius, 2 * radius));
+                },
+                CompleteSelection, visibleCount: delegate { return RingGeometry.ActionCount + (pollingHub ? 1 : 0); },
+                enabled: delegate(int index) { return index != RingGeometry.ActionCount || PollingInteractive; });
         }
 
         protected override CreateParams CreateParams
@@ -276,16 +330,19 @@ namespace MD301Plus
             {
                 int position = unchecked((int)message.LParam.ToInt64());
                 Point client = new Point(unchecked((short)(position & 0xFFFF)), unchecked((short)((position >> 16) & 0xFFFF)));
-                if (kind == 0x0200)
-                {
-                    string tip = batteryStatus != null && geometry.IsOnBatteryGauge(PointToScreen(client)) ?
-                        batteryStatus.Description : "";
-                    if (batteryTip.GetToolTip(this) != tip) batteryTip.SetToolTip(this, tip);
-                }
+                if (kind == 0x0200) UpdateToolTip(PointToScreen(client));
                 capture.WindowMouse(kind, PointToScreen(client));
                 if (kind != 0x0200) return;
             }
             base.WndProc(ref message);
+        }
+
+        private void UpdateToolTip(Point screen)
+        {
+            if (geometry == null) return;
+            string tip = pollingHub && geometry.IsInHub(screen) ? pollingError ?? "" :
+                batteryStatus != null && geometry.IsOnBatteryGauge(screen) ? batteryStatus.Description : "";
+            if (batteryTip.GetToolTip(this) != tip) batteryTip.SetToolTip(this, tip);
         }
 
         internal void ShowMenu(RingSettings next, IntPtr target, bool isPreview, TriggerBinding activeTrigger = null,
@@ -299,6 +356,11 @@ namespace MD301Plus
             source = target;
             preview = isPreview;
             mediaActive = allowMediaActions;
+            bool usePollingHub = (!isPreview || allowMediaActions) && settings.MouseModel == RingSettings.G305X;
+            pollingHub = usePollingHub;
+            canCycle = pollingFailed = false;
+            pollingText = "Reading...";
+            pollingHint = pollingError = null;
             AccessibleDescription = Description;
             hovered = -1;
             Bounds = geometry.Bounds;
@@ -311,7 +373,11 @@ namespace MD301Plus
                 if (previous != null) previous.Dispose();
             }
             TriggerBinding trigger = activeTrigger ?? TriggerBinding.Parse(settings.Trigger);
-            capture = new MenuInputCapture(geometry.HitTest, SetHovered, CompleteSelection, trigger);
+            RingGeometry layout = geometry;
+            capture = new MenuInputCapture(delegate(Point point)
+            {
+                return usePollingHub && layout.IsInHub(point) ? RingGeometry.ActionCount : layout.HitTest(point);
+            }, SetHovered, CompleteSelection, trigger);
             try
             {
                 capture.Start();
@@ -323,6 +389,7 @@ namespace MD301Plus
                         " above every app, so the action ring would be hidden. Close Start, Search or Task View, then try again.");
                 Invalidate();
                 focusTimer.Start();
+                if (pollingHub) RefreshPollingRate(false);
             }
             catch (Win32Exception)
             {
@@ -367,13 +434,18 @@ namespace MD301Plus
 
         internal void CompleteSelection(int index)
         {
-            if (index < -1 || index >= RingGeometry.ActionCount)
+            if (index < -1 || index > RingGeometry.ActionCount)
                 throw new ArgumentOutOfRangeException("index");
             if (!IsHandleCreated || IsDisposed) return;
             int expectedGeneration = generation;
             BeginInvoke(new Action(delegate
             {
                 if (!Visible || generation != expectedGeneration) return;
+                if (index == RingGeometry.ActionCount)
+                {
+                    if (PollingInteractive) RefreshPollingRate(canCycle);
+                    return;
+                }
                 if (capture != null && capture.Bypassed)
                     AppLog.Note("A click on the action ring bypassed the mouse listener; the ring handled it directly.");
                 RingAction action = index >= 0 ? settings.Actions[index] : null;
@@ -401,14 +473,65 @@ namespace MD301Plus
             }));
         }
 
+        private void RefreshPollingRate(bool cycle)
+        {
+            if (pollingBusy) return;
+            pollingBusy = true;
+            pollingHint = cycle ? "Switching..." : null;
+            pollingError = null;
+            UpdateToolTip(Cursor.Position);
+            AccessibleDescription = Description;
+            Invalidate();
+            int requestGeneration = generation;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int rate = 0;
+                bool supported = false;
+                Exception failure = null;
+                try { rate = pollingRate(cycle, out supported); }
+                catch (Exception error) { failure = error; }
+                if (failure != null) AppLog.Error("Checking G305 X polling rate", failure);
+                try
+                {
+                    ui.Post(delegate
+                    {
+                        pollingBusy = false;
+                        if (IsDisposed || !Visible || !pollingHub) return;
+                        if (generation != requestGeneration)
+                        {
+                            RefreshPollingRate(false);
+                            return;
+                        }
+                        canCycle = failure == null && supported;
+                        pollingFailed = failure != null;
+                        pollingText = rate > 0 ? rate + " Hz" : "Unavailable";
+                        pollingHint = canCycle ? "Click to switch" : pollingFailed ? "Click to retry" : "Not adjustable";
+                        pollingError = pollingFailed ? failure.Message : canCycle ? null : rate == 0 ?
+                            "This connection does not expose adjustable polling rates." :
+                            "This connection must support 250, 500, and 1000 Hz to switch polling rates.";
+                        UpdateToolTip(Cursor.Position);
+                        AccessibleDescription = Description;
+                        Invalidate();
+                    }, null);
+                }
+                catch (InvalidOperationException error) { AppLog.Error("Displaying G305 X polling rate", error); }
+                catch (InvalidAsynchronousStateException error) { AppLog.Error("Displaying G305 X polling rate", error); }
+            });
+        }
+
         internal void CloseMenu()
         {
             unchecked { generation++; }
             focusTimer.Stop();
-            if (IsHandleCreated) batteryTip.Hide(this);
+            if (IsHandleCreated)
+            {
+                batteryTip.Hide(this);
+                batteryTip.SetToolTip(this, "");
+            }
             Hide();
             MenuInputCapture previous = capture;
             capture = null;
+            pollingHub = false;
             if (previous != null) previous.Dispose();
         }
 
@@ -417,7 +540,7 @@ namespace MD301Plus
             base.OnPaint(e);
             if (geometry != null)
                 RingPainter.Draw(e.Graphics, geometry, settings.Actions, hovered, preview, false, battery, batteryStatus, mediaActive,
-                    settings.MouseModel);
+                    settings.MouseModel, pollingHub ? pollingText : null, pollingHint, PollingInteractive);
         }
 
         protected override void Dispose(bool disposing)

@@ -50,6 +50,8 @@ namespace MD301Plus
         private BatteryReading g305Battery;
         private string detectedMouse = RingSettings.MD301;
         internal bool IsCapturingButton { get; private set; }
+        internal bool HasActiveDialog { get { return confirmingClose || IsCapturingButton || HasModalEditor; } }
+        internal event Action<Exception> ResumeOnCloseFailed;
         internal bool IsSetupPaused { get; private set; }
         internal bool IsDragging { get { return drag.IsActive; } }
         internal bool HasModalEditor
@@ -707,9 +709,17 @@ namespace MD301Plus
             if (paused) status.Text = "Ring paused for button setup. Save changes to apply, or close to resume the saved ring.";
         }
 
-        internal void NotifyTriggerReceived()
+        internal void NotifyTriggerReceived(bool pollingActive)
         {
-            status.Text = "Saved trigger received (" + savedTrigger + "). Media controls and Spotify are active; other actions are preview-only.";
+            status.Text = "Saved trigger received (" + savedTrigger + "). " +
+                (pollingActive ? "Polling rate, media controls, and Spotify are active." : "Media controls and Spotify are active.") +
+                " Other actions are preview-only.";
+        }
+
+        internal void NotifyTriggerResumed()
+        {
+            SetSetupPaused(false);
+            status.Text = "Saved ring resumed.";
         }
 
         internal void ShowTriggerUnavailable(Exception error)
@@ -826,7 +836,7 @@ namespace MD301Plus
 
         internal bool CloseForExit()
         {
-            if (confirmingClose || IsCapturingButton || HasModalEditor) return false;
+            if (HasActiveDialog) return false;
             closingForExit = true;
             try { Close(); return IsDisposed; }
             finally { closingForExit = false; }
@@ -854,18 +864,17 @@ namespace MD301Plus
                     resumeAfterSetup();
                     SetSetupPaused(false);
                 }
-                catch (Win32Exception error)
-                {
-                    e.Cancel = true;
-                    AppLog.ShowError(this, "Cannot resume the saved ring", error);
-                }
-                catch (InvalidOperationException error)
-                {
-                    e.Cancel = true;
-                    AppLog.ShowError(this, "Cannot resume the saved ring", error);
-                }
+                catch (ExternalException error) { ReportResumeOnCloseFailure(error); }
+                catch (InvalidOperationException error) { ReportResumeOnCloseFailure(error); }
             }
             base.OnFormClosing(e);
+        }
+
+        private void ReportResumeOnCloseFailure(Exception error)
+        {
+            Action<Exception> handler = ResumeOnCloseFailed;
+            if (handler != null) handler(error);
+            else AppLog.Error("Cannot resume the saved ring", error);
         }
     }
 }

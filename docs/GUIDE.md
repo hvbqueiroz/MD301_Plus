@@ -128,7 +128,7 @@ Other button -> Gear Link keyboard mapping -> F8 +-> Windows tray companion
 
 **MD301 Plus runs the overlay on Windows**. Direct assignment needs no Gear Link.
 Gear Link remains an optional way to configure buttons Windows cannot see.
-The app does not flash firmware or send commands that change mouse settings.
+The app does not flash firmware or change ASUS MD301 hardware settings.
 Its battery gauge uses a read-only ASUS vendor query. It does not require an
 ASUS SDK, Armoury Crate, Logi Options+, a browser tab, or administrator access.
 The optional single-key F8 mapping avoids requiring an ASUS companion; modified
@@ -238,7 +238,16 @@ DPI button. Choose **Automatic** to use a detected G305 X when no compatible
 MD301 is connected and switch back when the MD301 returns. G305 X detection does
 not require a battery percentage. Legacy settings
 without a model also use Automatic. Explicit model selections are preserved.
-The app does not program the mouse; existing ring actions remain unchanged.
+Existing ring actions remain unchanged.
+
+On the G305 X SUPERLIGHT, the center of the live ring shows the current polling
+rate on a compatible LIGHTSPEED connection. Click it to cycle **250 Hz** (desktop),
+**500 Hz** (light gaming), and **1000 Hz** (FPS). The ring stays open and displays
+the new rate only after the mouse confirms it. Lower rates may extend battery
+life; the savings depend on use. The app does not change the rate on startup or
+in **Preview ring**. If the receiver does not offer all three rates, it does not
+change the rate. G HUB or reconnecting the mouse can restore another rate; reopen
+the ring to check. On the ASUS MD301, the center still cancels the ring.
 
 1. Connect the mouse using its LIGHTSPEED receiver and open Logitech G HUB.
 2. Choose a free function key from F1 through F11 in **Mapped key** (F8 is the
@@ -263,7 +272,7 @@ and reads only a device identified as G305 X SUPERLIGHT. C547 has been tested; C
 listed by Logitech but has not been tested with the app. When multiple receivers
 are connected, an unresponsive receiver or more than one identified G305 leaves
 the gauge unavailable rather than guessing which mouse's battery to show.
-No mouse firmware or G HUB settings are changed by MD301 Plus. Closing Settings
+MD301 Plus does not change Logitech firmware, button mappings, or G HUB profiles. Closing Settings
 while setup is paused resumes the last saved ring.
 
 ## Assign the below-scroll DPI button
@@ -284,9 +293,10 @@ mouse-button event until remapped.
    chosen key). Apply/save the mapping using Gear Link's controls.
 5. Return to MD301 Plus and click **Save changes** to apply and resume the ring.
    Press the DPI switch. While the editor has focus, media and volume controls
-   and the Spotify launcher still run, and the ring says **MEDIA ACTIVE**. Other actions remain
-   preview-only so shortcuts are not sent to the editor. **Preview ring**
-   is always inert, including media controls and Spotify.
+   and the Spotify launcher still run. The MD301 ring says **MEDIA ACTIVE**;
+   the G305 X center shows its polling rate and can still switch it. Other outer
+   actions remain preview-only so shortcuts are not sent to the editor.
+   **Preview ring** is always inert.
 
 This is an explicit DPI setup option, **not an automatic firmware remapper**.
 The Gear Link step is required. If pressing F8 on the keyboard opens the ring
@@ -295,7 +305,8 @@ and assignment in Gear Link.
 
 A persistent **RING PAUSED FOR SETUP** notice stays visible until saving or
 resuming. If you close the editor without saving, the previous saved trigger
-is resumed. If resuming fails, the editor stays open and reports the error.
+is resumed. If resuming fails, the app reports the error and leaves **Resume saved ring**
+available in the tray.
 The tray also offers **Resume saved ring**, including after a saved trigger could
 not start. If another app owns the shortcut, release it there and retry, or save
 a different shortcut.

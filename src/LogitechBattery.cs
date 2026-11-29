@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 namespace MD301Plus
@@ -17,6 +18,7 @@ namespace MD301Plus
         private const byte Device = 1;
         private const byte SoftwareId = 13;
         private const string DeviceName = "G305 X SUPERLIGHT";
+        private static readonly object deviceLock = new object();
 
         internal static byte[] Request(byte feature, byte function, byte first, byte second)
         {
@@ -68,13 +70,95 @@ namespace MD301Plus
 
         internal static BatteryRead Read(out int percent, out bool identified)
         {
-            List<string> paths = MouseBatteryReader.FindCollections("vid_046d", delegate(string path)
+            lock (deviceLock) return ReadReceivers(FindReceivers(), QueryReceiver, out percent, out identified);
+        }
+
+        private static List<string> FindReceivers()
+        {
+            return MouseBatteryReader.FindCollections("vid_046d", delegate(string path)
             {
                 ushort product = ReceiverProduct(path);
                 return product != 0 && MouseBatteryReader.IsProtocol(path, 0x046D, product, 0xFF00, 2, ReportLength, null);
             });
-            return ReadReceivers(paths, QueryReceiver, out percent, out identified);
         }
+
+        internal static int PollingRate(bool cycle, out bool canCycle)
+        {
+            lock (deviceLock)
+            {
+                string receiver = null;
+                int unused;
+                bool identified;
+                canCycle = false;
+                BatteryRead found = ReadReceivers(FindReceivers(), delegate(string path, out int percent, out bool named)
+                {
+                    percent = MouseBattery.Unknown;
+                    named = false;
+                    using (SafeFileHandle handle = OpenReceiver(path))
+                    {
+                        if (handle.IsInvalid) return MouseBatteryReader.ClassifyFailure(Marshal.GetLastWin32Error(), false, DeviceName);
+                        BatteryRead result = Identify(handle, Stopwatch.StartNew());
+                        named = result == BatteryRead.Ok;
+                        if (named) receiver = path;
+                        return result;
+                    }
+                }, out unused, out identified);
+                if (!identified || found != BatteryRead.Ok)
+                    throw new IOException("Wake or connect exactly one G305 X SUPERLIGHT using its LIGHTSPEED receiver.");
+                using (SafeFileHandle handle = OpenReceiver(receiver))
+                {
+                    if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                    Stopwatch clock = Stopwatch.StartNew();
+                    if (Identify(handle, clock) != BatteryRead.Ok)
+                        throw new IOException("The G305 X SUPERLIGHT no longer responds.");
+                    bool verifying = false;
+                    return PollingRate(cycle, delegate(byte feature, byte function, byte first, byte second)
+                    {
+                        byte[] reply;
+                        byte[] request = Request(feature, function, first, second);
+                        if (verifying) clock.Restart();
+                        BatteryRead result = Query(handle, clock, request, out reply);
+                        if (result == BatteryRead.Asleep) return null;
+                        if (result != BatteryRead.Ok)
+                            throw new IOException("The mouse did not confirm the polling rate.");
+                        if (function == 3) verifying = true;
+                        return reply;
+                    }, out canCycle);
+                }
+            }
+        }
+
+        internal static int PollingRate(bool cycle, Func<byte, byte, byte, byte, byte[]> query, out bool canCycle)
+        {
+            canCycle = false;
+            byte feature = RequirePollingReply(query(0, 0, 0x80, 0x61))[4];
+            if (feature == 0) return 0;
+            byte supported = RequirePollingReply(query(feature, 1, 0, 0))[5];
+            byte current = RequirePollingReply(query(feature, 2, 1, 0))[4]; // LIGHTSPEED wireless
+            int[] rates = { 125, 250, 500, 1000, 2000, 4000, 8000 };
+            if (current >= rates.Length) throw new IOException("The mouse returned an unknown polling rate.");
+            canCycle = (supported & 0x0E) == 0x0E;
+            if (cycle && canCycle)
+            {
+                byte next = (byte)(current == 1 || current == 2 ? current + 1 : 1);
+                RequirePollingReply(query(feature, 3, next, 0));
+                byte[] confirmed = query(feature, 2, 1, 0);
+                if (confirmed == null)
+                {
+                    Thread.Sleep(50);
+                    confirmed = query(feature, 2, 1, 0);
+                }
+                current = RequirePollingReply(confirmed)[4];
+                if (current != next) throw new IOException("The mouse did not apply the requested polling rate.");
+            }
+                return rates[current];
+            }
+
+            private static byte[] RequirePollingReply(byte[] reply)
+            {
+                if (reply == null) throw new IOException("The mouse did not confirm the polling rate.");
+                return reply;
+            }
 
         internal static ushort ReceiverProduct(string path)
         {
@@ -111,7 +195,7 @@ namespace MD301Plus
                 matchPercent = value;
             }
             if (matches > 1)
-                throw new IOException("Multiple G305 X SUPERLIGHT mice were found; their battery cannot be identified safely.");
+                throw new IOException("Multiple G305 X SUPERLIGHT mice were found; connect only the one you want to use.");
             identified = matches == 1 && !unresolved;
             if (failure != null)
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
@@ -120,33 +204,43 @@ namespace MD301Plus
             return match;
         }
 
+        private static SafeFileHandle OpenReceiver(string path)
+        {
+            return MouseBatteryReader.CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        }
+
+        private static BatteryRead Identify(SafeFileHandle handle, Stopwatch clock)
+        {
+            byte[] reply;
+            BatteryRead result = Query(handle, clock, Request(0, 0, 0, 5), out reply);
+            if (result != BatteryRead.Ok) return result;
+            byte nameIndex = reply[4];
+            if (nameIndex == 0) return BatteryRead.Missing;
+            result = Query(handle, clock, Request(nameIndex, 0, 0, 0), out reply);
+            if (result != BatteryRead.Ok) return result;
+            int length = reply[4];
+            if (length <= 0 || length > 80) throw new IOException("The Logitech mouse returned an invalid device name.");
+            StringBuilder name = new StringBuilder();
+            for (int offset = 0; offset < length; offset += 16)
+            {
+                result = Query(handle, clock, Request(nameIndex, 1, (byte)offset, 0), out reply);
+                if (result != BatteryRead.Ok) return result;
+                name.Append(Encoding.UTF8.GetString(reply, 4, Math.Min(16, length - offset)));
+            }
+            return IsG305Name(name.ToString().TrimEnd('\0')) ? BatteryRead.Ok : BatteryRead.Missing;
+        }
+
         private static BatteryRead QueryReceiver(string path, out int percent, out bool identified)
         {
             percent = MouseBattery.Unknown;
             identified = false;
-            using (SafeFileHandle handle = MouseBatteryReader.CreateFile(path, 0xC0000000, 3,
-                IntPtr.Zero, 3, 0, IntPtr.Zero))
+            using (SafeFileHandle handle = OpenReceiver(path))
             {
                 if (handle.IsInvalid) return MouseBatteryReader.ClassifyFailure(Marshal.GetLastWin32Error(), false, DeviceName);
                 Stopwatch clock = Stopwatch.StartNew();
                 byte[] reply;
-                BatteryRead result = Query(handle, clock, Request(0, 0, 0, 5), out reply);
+                BatteryRead result = Identify(handle, clock);
                 if (result != BatteryRead.Ok) return result;
-                byte nameIndex = reply[4];
-                if (nameIndex == 0) return BatteryRead.Missing;
-                result = Query(handle, clock, Request(nameIndex, 0, 0, 0), out reply);
-                if (result != BatteryRead.Ok) return result;
-                int length = reply[4];
-                if (length <= 0 || length > 80) throw new IOException("The Logitech mouse returned an invalid device name.");
-                StringBuilder name = new StringBuilder();
-                for (int offset = 0; offset < length; offset += 16)
-                {
-                    result = Query(handle, clock, Request(nameIndex, 1, (byte)offset, 0), out reply);
-                    if (result != BatteryRead.Ok) return result;
-                    name.Append(Encoding.UTF8.GetString(reply, 4, Math.Min(16, length - offset)));
-                }
-                if (!IsG305Name(name.ToString().TrimEnd('\0')))
-                    return BatteryRead.Missing;
                 identified = true;
                 result = Query(handle, clock, Request(0, 0, 0x10, 4), out reply);
                 if (result != BatteryRead.Ok) return result;

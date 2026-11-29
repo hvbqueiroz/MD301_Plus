@@ -170,6 +170,11 @@ namespace MD301Plus
             exiting = true;
             try
             {
+                if (editor != null && editor.HasActiveDialog)
+                {
+                    Notify("Settings dialog open", "Close the dialog, then choose Exit again.", ToolTipIcon.Info);
+                    return;
+                }
                 if (editor != null && !editor.IsDisposed && !editor.CloseForExit()) return;
                 exitRequested = true;
                 ExitThread();
@@ -179,7 +184,7 @@ namespace MD301Plus
 
         internal void ToggleRing()
         {
-            if (editor != null && (editor.IsCapturingButton || editor.IsDragging || editor.HasModalEditor)) return;
+            if (SettingsInputBusy()) return;
             if (ring.Visible)
             {
                 // A second trigger right after opening is a bounced or repeated press, not a request to close.
@@ -200,10 +205,10 @@ namespace MD301Plus
                 return;
             }
             bool editorFocused = editor != null && editor.ContainsFocus;
-            if (editorFocused) editor.NotifyTriggerReceived();
+            RingSettings active = EffectiveSettings();
+            if (editorFocused) editor.NotifyTriggerReceived(active.MouseModel == RingSettings.G305X);
             battery.Refresh();
             logitechBattery.Refresh();
-            RingSettings active = EffectiveSettings();
             ShowBattery(active);
             try
             {
@@ -246,6 +251,7 @@ namespace MD301Plus
 
         private void ShowPreview(RingSettings draft)
         {
+            if (SettingsInputBusy()) return;
             CancelPending();
             battery.Refresh();
             logitechBattery.Refresh();
@@ -262,6 +268,11 @@ namespace MD301Plus
             catch (InvalidOperationException ex) { ReportActionError("Cannot show preview", ex); }
         }
 
+        private bool SettingsInputBusy()
+        {
+            return editor != null && !editor.IsDisposed && (editor.HasActiveDialog || editor.IsDragging);
+        }
+
         private void ShowSettings()
         {
             CancelPending();
@@ -269,6 +280,7 @@ namespace MD301Plus
             if (editor == null || editor.IsDisposed)
             {
                 editor = new SettingsForm(settings, ApplySettings, ShowPreview, PauseTriggerForSetup, ResumeSavedTrigger, pausedForSetup);
+                editor.ResumeOnCloseFailed += delegate(Exception error) { ReportActionError("Cannot resume the saved ring", error); };
                 editor.Icon = icon;
                 editor.SetBatteryReading(battery.Reading, logitechBattery.Reading);
                 editor.SelectDetectedMouse(detectedMouse);
@@ -339,7 +351,7 @@ namespace MD301Plus
             registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing, settings.HorizontalScroll);
             pausedForSetup = false;
             resumeMenu.Enabled = false;
-            if (editor != null) editor.SetSetupPaused(false);
+            if (editor != null) editor.NotifyTriggerResumed();
             tray.Text = AppInfo.TrayText(registration.Binding.Description);
         }
 

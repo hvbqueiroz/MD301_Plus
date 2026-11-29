@@ -162,6 +162,7 @@ namespace MD301Plus.Tests
                 TestRingDragDrop();
                 TestEditorAndRendering();
                 TestG305Setup(directory);
+                TestG305PollingRate();
                 TestActionDialogRendering();
                 TestNativeWindows();
                 TestShellLauncher(directory);
@@ -1580,6 +1581,162 @@ namespace MD301Plus.Tests
             Console.WriteLine("PASS: native hotkeys, conflicts, cleanup, non-activating overlay, selection and cancellation");
         }
 
+        private static void TestG305PollingRate()
+        {
+            byte current = 3, supported = 0x0F;
+            int writes = 0;
+            bool apply = true, canCycle;
+            Func<byte, byte, byte, byte, byte[]> query = delegate(byte feature, byte function, byte first, byte second)
+            {
+                byte[] reply = new byte[20];
+                if (feature == 0)
+                {
+                    Check(function == 0 && first == 0x80 && second == 0x61, "Discover the extended polling feature");
+                    reply[4] = 14;
+                }
+                else if (function == 1) reply[5] = supported;
+                else if (function == 2)
+                {
+                    Check(first == 1, "Read the wireless report rate");
+                    reply[4] = current;
+                }
+                else if (function == 3)
+                {
+                    writes++;
+                    if (apply) current = first;
+                }
+                else throw new TestFailure("Unexpected polling request");
+                return reply;
+            };
+            Check(LogitechBatteryReader.PollingRate(false, query, out canCycle) == 1000 && canCycle && writes == 0,
+                "Reading the current polling rate does not change it");
+            foreach (int rate in new[] { 250, 500, 1000 })
+                Check(LogitechBatteryReader.PollingRate(true, query, out canCycle) == rate && canCycle,
+                    "The polling cycle returns the verified rate: " + rate);
+            supported = 0x0A;
+            Check(LogitechBatteryReader.PollingRate(true, query, out canCycle) == 1000 && !canCycle && writes == 3,
+                "A connection missing a requested rate remains read-only");
+            supported = 0x0F;
+            apply = false;
+            Throws<IOException>(delegate { LogitechBatteryReader.PollingRate(true, query, out canCycle); },
+                "A mouse that acknowledges but does not apply the rate is reported as a failure");
+
+            apply = true;
+            foreach (int failures in new[] { 1, 2 })
+            {
+                int previousWrites = writes, confirmations = 0;
+                Func<byte, byte, byte, byte, byte[]> busy = delegate(byte feature, byte function, byte first, byte second)
+                {
+                    if (function == 2 && writes > previousWrites && ++confirmations <= failures) return null;
+                    return query(feature, function, first, second);
+                };
+                if (failures == 1)
+                    Check(LogitechBatteryReader.PollingRate(true, busy, out canCycle) == 250 && canCycle,
+                        "A busy confirmation is retried and returns the verified rate");
+                else
+                    Throws<IOException>(delegate { LogitechBatteryReader.PollingRate(true, busy, out canCycle); },
+                        "A second busy confirmation fails");
+                Check(confirmations == 2 && writes == previousWrites + 1,
+                    "Confirmation gets at most one retry without repeating the set");
+            }
+            foreach (byte unanswered in new byte[] { 2, 3 })
+            {
+                int attempts = 0;
+                Func<byte, byte, byte, byte, byte[]> busy = delegate(byte feature, byte function, byte first, byte second)
+                {
+                    if (function != unanswered) return query(feature, function, first, second);
+                    attempts++;
+                    return null;
+                };
+                Throws<IOException>(delegate { LogitechBatteryReader.PollingRate(true, busy, out canCycle); },
+                    "An unanswered initial read or set fails without confirming");
+                Check(attempts == 1, "The initial read and set are never retried");
+            }
+
+            RingSettings settings = RingSettings.CreateDefault();
+            settings.MouseModel = RingSettings.G305X;
+            int changes = 0;
+            using (RingForm ring = new RingForm(delegate(bool cycle, out bool adjustable)
+            {
+                adjustable = true;
+                if (cycle) System.Threading.Interlocked.Increment(ref changes);
+                return cycle ? 250 : 1000;
+            }))
+            {
+                ring.ShowMenu(settings, IntPtr.Zero, true, null, true);
+                AccessibleObject hub = ring.AccessibilityObject.GetChild(RingGeometry.ActionCount);
+                PumpUntil(delegate { return hub.Name.Contains("1000 Hz"); }, "The hub displays the confirmed device rate");
+                Point center = new Point(ring.Width / 2, ring.Height / 2);
+                ClickWithoutHook(ring, center);
+                PumpUntil(delegate { return hub.Name.Contains("250 Hz"); }, "Clicking the center switches polling rate");
+                Check(ring.Visible && changes == 1, "The center action keeps the ring open");
+                ring.ShowMenu(settings, IntPtr.Zero, true);
+                Check(ring.AccessibilityObject.GetChildCount() == RingGeometry.ActionCount, "Explicit preview has no active polling control");
+                ClickWithoutHook(ring, center);
+                PumpUntil(delegate { return !ring.Visible; }, "The preview center still cancels");
+                Check(changes == 1, "Preview never changes the hardware rate");
+            }
+            TestPollingRateReopen(settings);
+            Console.WriteLine("PASS: verified G305 polling cycle, center action, and inert preview");
+        }
+
+        private static void TestPollingRateReopen(RingSettings settings)
+        {
+            int calls = 0, writes = 0;
+            using (ManualResetEventSlim writing = new ManualResetEventSlim())
+            using (ManualResetEventSlim release = new ManualResetEventSlim())
+            using (RingForm ring = new RingForm(delegate(bool cycle, out bool adjustable)
+            {
+                int call = Interlocked.Increment(ref calls);
+                adjustable = true;
+                if (cycle)
+                {
+                    Interlocked.Increment(ref writes);
+                    writing.Set();
+                    if (!release.Wait(5000)) throw new TimeoutException("Polling test gate timed out.");
+                    return 250;
+                }
+                if (call == 3 || call == 5) throw new InvalidOperationException("Polling read probe");
+                return call == 1 ? 1000 : 500;
+            }))
+            {
+                try
+                {
+                    ring.ShowMenu(settings, IntPtr.Zero, true, null, true);
+                    AccessibleObject hub = ring.AccessibilityObject.GetChild(RingGeometry.ActionCount);
+                    PumpUntil(delegate { return hub.Name.Contains("1000 Hz"); }, "The initial rate is ready");
+                    Point center = new Point(ring.Width / 2, ring.Height / 2);
+                    ClickWithoutHook(ring, center);
+                    PumpUntil(delegate { return writing.IsSet; }, "The first write reaches the device");
+                    Check((hub.State & AccessibleStates.Unavailable) != 0 && hub.DefaultAction == null,
+                        "The polling hub is unavailable while a write is in flight");
+                    ClickWithoutHook(ring, center);
+                    Pump(50);
+                    Check(writes == 1, "Clicking while a polling request is busy does not queue a write");
+                    ring.ShowMenu(settings, IntPtr.Zero, true, null, true);
+                    release.Set();
+                    PumpUntil(delegate { return hub.Name.Contains("Click to retry"); },
+                        "A reopened ring reads again, and unexpected read failures allow retry");
+                    Check(hub.Name.Contains("Polling read probe") && (hub.State & AccessibleStates.Unavailable) == 0,
+                        "Accessibility exposes the failure reason and the retry action");
+                    ToolTip tip = (ToolTip)typeof(RingForm).GetField("batteryTip",
+                        BindingFlags.Instance | BindingFlags.NonPublic).GetValue(ring);
+                    tip.SetToolTip(ring, "Polling read probe");
+                    ring.ShowMenu(settings, IntPtr.Zero, true);
+                    Check(tip.GetToolTip(ring) == "", "Reopening an inert preview clears the previous ring's tooltip");
+                    ring.ShowMenu(settings, IntPtr.Zero, true, null, true);
+                    PumpUntil(delegate { return hub.Name.Contains("500 Hz"); }, "Reopening displays a fresh read");
+                    Check(calls == 4 && writes == 1, "Reopening a failed ring only reads the rate");
+                    ring.ShowMenu(settings, IntPtr.Zero, true, null, true);
+                    PumpUntil(delegate { return hub.Name.Contains("Click to retry"); }, "A second failed read offers retry");
+                    ClickWithoutHook(ring, center);
+                    PumpUntil(delegate { return hub.Name.Contains("500 Hz"); }, "Retry displays a fresh read");
+                    Check(calls == 6 && writes == 1, "Retrying a failed read does not write a rate");
+                }
+                finally { release.Set(); }
+            }
+        }
+
         private static void TestG305Setup(string directory)
         {
             RingSettings original = RingSettings.CreateDefault();
@@ -2007,10 +2164,14 @@ namespace MD301Plus.Tests
                 application.ThreadExit += delegate { exits++; };
                 SettingsForm form = Application.OpenForms.OfType<SettingsForm>().Single();
                 ToolStripItem exit = application.TrayMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Exit");
+                ToolStripItem preview = application.TrayMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Preview ring");
+                bool previewOpened = false;
                 using (Form dialog = new Form())
                 {
                     dialog.Shown += delegate
                     {
+                        preview.PerformClick();
+                        previewOpened = application.IsRingOpen;
                         exit.PerformClick();
                         dialog.Close();
                     };
@@ -2018,6 +2179,7 @@ namespace MD301Plus.Tests
                 }
                 Check(exits == 0 && application.IsSettingsOpen && form.IsSetupPaused,
                     "Tray Exit does not close Settings under a modal editor");
+                Check(!previewOpened, "Tray Preview does not take input from a modal editor");
                 FormClosingEventHandler cancel = delegate(object sender, FormClosingEventArgs e) { e.Cancel = true; };
                 form.FormClosing += cancel;
                 exit.PerformClick();
@@ -2058,9 +2220,21 @@ namespace MD301Plus.Tests
                     Check(!application.IsSettingsOpen && application.ActiveBinding == null && resume.Enabled,
                         "Settings can close while the startup conflict persists without dropping the retry option");
                     conflict.Dispose();
+                    application.TrayMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Settings...").PerformClick();
                     resume.PerformClick();
                     Check(application.ActiveBinding != null && !resume.Enabled,
                         "The saved trigger can be restored after the conflict clears");
+                    form = Application.OpenForms.OfType<SettingsForm>().Single();
+                    Check(form.Controls.Find("EditorStatus", true)[0].Text == "Saved ring resumed.",
+                        "Resuming the trigger updates the open Settings status");
+                    application.PauseTriggerForSetup();
+                    using (HotkeyWindow setupConflict = new HotkeyWindow())
+                    {
+                        setupConflict.Register(KeyboardShortcut.Parse(store.Load().Trigger, true));
+                        form.Close();
+                        Check(!application.IsSettingsOpen && application.ActiveBinding == null && resume.Enabled,
+                            "Settings also closes if a conflict appears during an explicit setup pause");
+                    }
                 }
             }
         }

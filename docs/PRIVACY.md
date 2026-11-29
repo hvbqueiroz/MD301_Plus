@@ -29,6 +29,9 @@ a history of these events, what you type, or which apps you use.
 
 To show the battery gauge, the app asks a connected MD301 or identified G305 X
 SUPERLIGHT for its battery level using read-only device queries.
+The live ring also reads the polling rate from a compatible Logitech LIGHTSPEED
+receiver. Clicking the center sends a polling-rate change only to an identified
+G305 X SUPERLIGHT. These device settings are handled locally.
 The level and its last successful update time are shown in the ring and its
 status tooltip only; they are not saved or sent anywhere.
 
