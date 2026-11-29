@@ -13,6 +13,7 @@ namespace MD301Plus
     internal enum BatteryRead { Ok, Asleep, Missing, Failed, Pending, Unsupported }
 
     internal delegate BatteryRead BatterySource(out int percent);
+    internal delegate BatteryRead IdentifiedBatterySource(out int percent, out bool identified);
     internal delegate BatteryRead BatteryQuery(string path, out int percent);
 
     internal sealed class BatteryTransferWatchdog : IDisposable
@@ -53,12 +54,15 @@ namespace MD301Plus
         internal int Percent { get; private set; }
         internal BatteryRead State { get; private set; }
         internal DateTime? UpdatedUtc { get; private set; }
+        internal bool Identified { get; private set; }
 
-        internal BatteryReading(int percent, BatteryRead state, DateTime? updatedUtc, Func<DateTime> utcNow, string device = "MD301")
+        internal BatteryReading(int percent, BatteryRead state, DateTime? updatedUtc, Func<DateTime> utcNow,
+            string device = "MD301", bool identified = false)
         {
             Percent = percent;
             State = state;
             UpdatedUtc = updatedUtc;
+            Identified = identified;
             this.utcNow = utcNow;
             this.device = device;
         }
@@ -425,7 +429,7 @@ namespace MD301Plus
         internal const int Unknown = -1;
         private const int PollMs = 5 * 60 * 1000;
         private const int RefreshThrottleMs = 5000;
-        private readonly BatterySource source;
+        private readonly IdentifiedBatterySource source;
         private readonly Func<DateTime> utcNow;
         private readonly Func<int> tickCount;
         private readonly bool retainStale;
@@ -444,6 +448,16 @@ namespace MD301Plus
         }
 
         internal MouseBattery(BatterySource source, bool poll, Func<DateTime> utcNow = null, Func<int> tickCount = null,
+            bool retainStale = true, string device = "MD301")
+            : this(delegate(out int percent, out bool identified)
+            {
+                identified = false;
+                return source(out percent);
+            }, poll, utcNow, tickCount, retainStale, device)
+        {
+        }
+
+        internal MouseBattery(IdentifiedBatterySource source, bool poll, Func<DateTime> utcNow = null, Func<int> tickCount = null,
             bool retainStale = true, string device = "MD301")
         {
             this.source = source;
@@ -475,12 +489,13 @@ namespace MD301Plus
             try
             {
                 int value;
+                bool identified = false;
                 BatteryRead result;
                 DateTime updated = DateTime.MinValue;
                 // This runs on a thread-pool thread: an escaped exception would end the whole app.
                 try
                 {
-                    result = source(out value);
+                    result = source(out value, out identified);
                     if ((result != BatteryRead.Ok && result != BatteryRead.Asleep && result != BatteryRead.Missing &&
                         result != BatteryRead.Unsupported) ||
                         (result == BatteryRead.Ok && (value < 0 || value > 100)))
@@ -501,8 +516,9 @@ namespace MD301Plus
                     result == BatteryRead.Unsupported || !retainStale ? Unknown : previous.Percent;
                 DateTime? timestamp = result == BatteryRead.Ok ? updated :
                     result == BatteryRead.Missing || result == BatteryRead.Unsupported || !retainStale ? (DateTime?)null : previous.UpdatedUtc;
-                if (next == previous.Percent && result == previous.State && timestamp == previous.UpdatedUtc) return;
-                reading = new BatteryReading(next, result, timestamp, utcNow, device);
+                if (next == previous.Percent && result == previous.State && timestamp == previous.UpdatedUtc &&
+                    identified == previous.Identified) return;
+                reading = new BatteryReading(next, result, timestamp, utcNow, device, identified);
                 if (disposed) return;
                 try { context.Post(delegate { RaiseChanged(); }, null); }
                 catch (InvalidOperationException error)

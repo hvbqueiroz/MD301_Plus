@@ -43,7 +43,8 @@ Windows 10 version 1903 and later. It does not need administrator rights.
 - **Start MD301 Plus when I sign in to Windows** is selected by default. Run
   Settings and change **Start when I sign in to Windows** in the bottom bar to turn it on or off.
   This applies immediately, independently of **Save changes**. The checkbox
-  reflects the existing startup entry; it does not reset your preference.
+  reflects the existing startup entry. Installer upgrades preserve that preference
+  unless you change the sign-in option in Setup.
   If Windows has disabled startup, use **Windows Startup settings** to enable
   MD301 Plus there. Store copies use that button instead of a checkbox, because
   Windows manages their startup task.
@@ -233,7 +234,8 @@ mouse guide, and palette actions expose named accessible actions as well.
 Select **Logitech G305 X SUPERLIGHT** at the top of Settings and choose
 **DPI switch**. The Settings guide illustrates the white G305 X and identifies its
 DPI button. Choose **Automatic** to use a detected G305 X when no compatible
-MD301 is connected and switch back when the MD301 returns. Legacy settings
+MD301 is connected and switch back when the MD301 returns. G305 X detection does
+not require a battery percentage. Legacy settings
 without a model also use Automatic. Explicit model selections are preserved.
 The app does not program the mouse; existing ring actions remain unchanged.
 
@@ -281,9 +283,9 @@ mouse-button event until remapped.
    chosen key). Apply/save the mapping using Gear Link's controls.
 5. Return to MD301 Plus and click **Save changes** to apply and resume the ring.
    Press the DPI switch. While the editor has focus, media and volume controls
-   still run, and the ring says **MEDIA ACTIVE**. Other actions remain
+   and the Spotify launcher still run, and the ring says **MEDIA ACTIVE**. Other actions remain
    preview-only so shortcuts are not sent to the editor. **Preview ring**
-   is always inert, including media controls.
+   is always inert, including media controls and Spotify.
 
 This is an explicit DPI setup option, **not an automatic firmware remapper**.
 The Gear Link step is required. If pressing F8 on the keyboard opens the ring
@@ -316,6 +318,14 @@ before you save an assignment. Left and right click cannot be assigned.
 Changes, including detected buttons, remain inactive until Save changes.
 Direct assignment applies to the matching button on **all connected mice**;
 it does not rewrite the MD301's firmware or identify an individual device.
+
+To scroll sideways, check **Hold Back or Forward to scroll sideways** at the
+top of Settings and click **Save changes**. Hold either side button and roll
+the wheel down to scroll left, or up to scroll right. This works independently
+of the ring assignment on mice that send standard Windows Back and Forward
+events. A side-button tap still navigates or opens the ring if assigned, but a
+scroll gesture does neither. The option is off by default. If your mouse's
+companion software already remaps this gesture, use only one remapping.
 
 The mouse must emit an ordinary Back (`XBUTTON1`), Forward (`XBUTTON2`), or
 middle-button event. If Gear Link already remapped it to a key, restore its

@@ -36,6 +36,7 @@ namespace MD301Plus
         private readonly RadioButton[] categories;
         private readonly StartupRegistration startupRegistration;
         private readonly CheckBox startup;
+        private readonly CheckBox horizontalScroll;
         private bool updatingStartup;
         private EditorButton selectedButton;
         private string currentCategory = "Productivity";
@@ -102,11 +103,24 @@ namespace MD301Plus
                 Text = "MD301 Plus  /  Your action ring", Font = new Font("Segoe UI Semibold", 22),
                 ForeColor = Theme.Accent, Dock = DockStyle.Fill
             }, 0, 0);
-            header.Controls.Add(new Label
+            FlowLayoutPanel headerOptions = new FlowLayoutPanel
             {
-                Text = "Choose your button, then drag actions into place.",
-                Dock = DockStyle.Fill, ForeColor = Theme.Muted
-            }, 0, 1);
+                Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty
+            };
+            headerOptions.Controls.Add(new Label
+            {
+                Name = "SettingsSubtitle", Text = "Choose your button, then drag actions into place.",
+                AutoSize = true, ForeColor = Theme.Muted, Margin = new Padding(3, 5, 16, 0)
+            });
+            horizontalScroll = new CheckBox
+            {
+                Name = "HorizontalScroll", Text = "Hold Back or Forward to scroll sideways",
+                Checked = settings.HorizontalScroll, AutoSize = true,
+                AccessibleDescription = "Hold either side button and roll the wheel down for left or up for right."
+            };
+            horizontalScroll.CheckedChanged += delegate { MarkDirty("Horizontal scrolling changed. Save to apply it."); };
+            headerOptions.Controls.Add(horizontalScroll);
+            header.Controls.Add(headerOptions, 0, 1);
             header.Controls.Add(new Label
             {
                 Name = "AppVersion", Text = AppInfo.DisplayVersion, AutoSize = true,
@@ -633,7 +647,7 @@ namespace MD301Plus
         {
             RingSettings result = new RingSettings
             {
-                Version = 1, Actions = ring.CopyActions(),
+                Version = 1, Actions = ring.CopyActions(), HorizontalScroll = horizontalScroll.Checked,
                 MouseModel = mouseModel.SelectedIndex == 2 ? null : IsG305X ? RingSettings.G305X : RingSettings.MD301
             };
             switch (CurrentButton)
@@ -691,7 +705,7 @@ namespace MD301Plus
 
         internal void NotifyTriggerReceived()
         {
-            status.Text = "Saved trigger received (" + savedTrigger + "). Media controls are active; other actions are preview-only.";
+            status.Text = "Saved trigger received (" + savedTrigger + "). Media controls and Spotify are active; other actions are preview-only.";
         }
 
         internal void ShowRecoveryNotice(string preservedFile)

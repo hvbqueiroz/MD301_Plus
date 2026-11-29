@@ -23,8 +23,9 @@ The log is capped at about 512 KB plus one older copy.
 The app does not upload these files or send them to the developer.
 
 The app listens for the trigger you assign and for input needed to operate or
-dismiss the ring. It does not record a history of what you type or which apps
-you use.
+dismiss the ring. If you enable horizontal scrolling, it also listens for side
+buttons and vertical wheel events to convert that gesture. It does not record
+a history of these events, what you type, or which apps you use.
 
 To show the battery gauge, the app asks a connected MD301 or identified G305 X
 SUPERLIGHT for its battery level using read-only device queries.

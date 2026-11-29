@@ -250,7 +250,9 @@ namespace MD301Plus.Tests
 
         private static void CheckHeaderFits(TableLayoutPanel header)
         {
-            Label subtitle = (Label)header.GetControlFromPosition(0, 1);
+            Control options = header.GetControlFromPosition(0, 1);
+            Label subtitle = (Label)options.Controls["SettingsSubtitle"];
+            CheckBox sideways = (CheckBox)options.Controls["HorizontalScroll"];
             Label version = (Label)header.GetControlFromPosition(1, 1);
             Check(version.Name == "AppVersion" && version.Visible && version.Text == AppInfo.DisplayVersion,
                 "Settings shows the app version");
@@ -258,9 +260,11 @@ namespace MD301Plus.Tests
             {
                 version.Text = text;
                 header.PerformLayout();
-                Check(subtitle.PreferredWidth <= subtitle.Width, "The settings subtitle fits beside " + text);
+                Check(subtitle.PreferredWidth <= subtitle.Width && options.ClientRectangle.Contains(subtitle.Bounds),
+                    "The settings subtitle fits beside " + text);
+                Check(options.ClientRectangle.Contains(sideways.Bounds), "The horizontal scrolling checkbox fits beside " + text);
                 Check(header.ClientRectangle.Contains(version.Bounds) && version.Width >= version.PreferredWidth &&
-                    version.Left >= subtitle.Right, text + " is fully visible beside the subtitle (bounds " + version.Bounds + ")");
+                    version.Left >= options.Right, text + " is fully visible beside the settings options (bounds " + version.Bounds + ")");
             }
         }
 
@@ -364,10 +368,13 @@ namespace MD301Plus.Tests
             store.Save(defaults);
             RingSettings loaded = store.Load();
             Check(loaded.Actions.Count == 8 && loaded.Actions[7].Command == "Win+Shift+S", "JSON round trip");
+            Check(!loaded.HorizontalScroll, "Existing settings leave horizontal scrolling off");
+            loaded.HorizontalScroll = true;
             loaded.Trigger = "Ctrl+Shift+F9";
             loaded.Actions[1] = new RingAction { Label = "Website", Kind = "launch", Command = "https://example.com", Icon = "launch" };
             store.Save(loaded);
             Check(store.Load().Actions[1].Kind == "launch", "Atomic replacement stores launcher");
+            Check(store.Load().Copy().HorizontalScroll, "Horizontal scrolling survives save, load and copy");
             loaded.Actions[2] = RingAction.OpenSettings();
             store.Save(loaded);
             Check(store.Load().Actions[2].Kind == "settings" && store.Load().Actions[2].Command == "",
@@ -512,6 +519,239 @@ namespace MD301Plus.Tests
                 Check(finished == 4, "A release that bypassed the listener completes the click");
             }
             Console.WriteLine("PASS: direct Back/Forward/middle assignment, capture, consumption, pass-through, split ring clicks and cleanup");
+            TestHorizontalScroll();
+            TestHorizontalScrollBacklog();
+            TestHorizontalScrollTargetChange();
+            TestNativeHorizontalScroll();
+        }
+
+        private static void TestHorizontalScrollBacklog()
+        {
+            const uint back = 1u << 16, forward = 2u << 16;
+            var sent = new System.Collections.Concurrent.ConcurrentQueue<Native.MouseInput>();
+            using (ManualResetEventSlim started = new ManualResetEventSlim())
+            using (ManualResetEventSlim release = new ManualResetEventSlim())
+            using (MouseButtonListener listener = new MouseButtonListener(MouseButtonTrigger.None, delegate { }, false,
+                delegate(uint count, Native.Input[] inputs, int size)
+                {
+                    if (!started.IsSet)
+                    {
+                        started.Set();
+                        if (!release.Wait(5000)) return 0;
+                    }
+                    foreach (Native.Input input in inputs) sent.Enqueue(input.Data.Mouse);
+                    return count;
+                }, delegate { return default(MouseButtonListener.MouseInputTarget); }))
+            {
+                listener.HorizontalScroll = true;
+                listener.ProcessMouseEvent(0x020B, back);
+                try
+                {
+                    Check(listener.ProcessMouseEvent(0x020A, 120u << 16) && started.Wait(1500),
+                        "A single scroll starts delivery without waiting for more ticks");
+                    bool consumed = true;
+                    for (int i = 0; i < 100; i++)
+                        consumed &= listener.ProcessMouseEvent(0x020A, 30u << 16);
+                    Check(consumed, "A pending burst does not leak vertical scrolls");
+                    listener.ProcessMouseEvent(0x020A, unchecked((uint)(-120 << 16)));
+                    listener.ProcessMouseEvent(0x020C, back);
+                    listener.ProcessMouseEvent(0x020B, forward);
+                    listener.ProcessMouseEvent(0x020C, forward);
+                    listener.ProcessMouseEvent(0x020B, back);
+                    listener.ProcessMouseEvent(0x020A, unchecked((uint)(-30 << 16)));
+                    listener.ProcessMouseEvent(0x020C, back);
+                }
+                finally { release.Set(); }
+                PumpUntil(delegate { return sent.Count >= 6; }, "The wheel backlog and replayed click drain");
+                Native.MouseInput[] events = sent.ToArray();
+                Check(events.Length == 6 && events[0].MouseData == 120 && events[1].MouseData == 3000 &&
+                    unchecked((int)events[2].MouseData) == -120 && events[3].Flags == 0x0080 &&
+                    events[4].Flags == 0x0100 && unchecked((int)events[5].MouseData) == -30,
+                    "Pending ticks preserve their total delta without crossing a direction change or replayed click");
+            }
+        }
+
+        private static void TestHorizontalScrollTargetChange()
+        {
+            const uint back = 1u << 16, forward = 2u << 16;
+            var sent = new System.Collections.Concurrent.ConcurrentQueue<Native.MouseInput>();
+            int pointerWindow = 1;
+            using (ManualResetEventSlim started = new ManualResetEventSlim())
+            using (ManualResetEventSlim release = new ManualResetEventSlim())
+            using (MouseButtonListener listener = new MouseButtonListener(MouseButtonTrigger.None, delegate { }, false,
+                delegate(uint count, Native.Input[] inputs, int size)
+                {
+                    if (!started.IsSet)
+                    {
+                        started.Set();
+                        if (!release.Wait(5000)) return 0;
+                    }
+                    foreach (Native.Input input in inputs) sent.Enqueue(input.Data.Mouse);
+                    return count;
+                }, delegate { return new MouseButtonListener.MouseInputTarget(new IntPtr(1), new IntPtr(Volatile.Read(ref pointerWindow))); }))
+            {
+                listener.HorizontalScroll = true;
+                listener.ProcessMouseEvent(0x020B, back);
+                try
+                {
+                    listener.ProcessMouseEvent(0x020A, 120u << 16);
+                    Check(started.Wait(1500), "The test sender holds the first wheel event");
+                    listener.ProcessMouseEvent(0x020B, forward);
+                    listener.ProcessMouseEvent(0x020C, forward);
+                    listener.ProcessMouseEvent(0x020A, 30u << 16);
+                    Volatile.Write(ref pointerWindow, 2);
+                    listener.ProcessMouseEvent(0x020A, 60u << 16);
+                    listener.ProcessMouseEvent(0x020C, back);
+                }
+                finally { release.Set(); }
+                PumpUntil(delegate { return sent.Count >= 2; }, "Input for the new pointer window is delivered");
+                Native.MouseInput[] events = sent.ToArray();
+                Check(events.Length == 2 && events[0].Flags == 0x1000 && events[0].MouseData == 120 &&
+                    events[1].Flags == 0x1000 && events[1].MouseData == 60,
+                    "Queued scroll and navigation for the old window are discarded, not redirected or merged");
+            }
+        }
+
+        private static void TestHorizontalScroll()
+        {
+            const int down = 0x020B, up = 0x020C, wheel = 0x020A;
+            const uint back = 1u << 16, forward = 2u << 16;
+            const uint wheelDown = unchecked((uint)(-120 << 16)), wheelUp = 60u << 16;
+            System.Collections.Concurrent.ConcurrentQueue<Native.MouseInput> sent =
+                new System.Collections.Concurrent.ConcurrentQueue<Native.MouseInput>();
+            bool blocked = false;
+            int triggers = 0;
+            int callerThread = Thread.CurrentThread.ManagedThreadId;
+            int senderThread = 0;
+            using (MouseButtonListener listener = new MouseButtonListener(MouseButtonTrigger.Back, delegate { triggers++; },
+                false, delegate(uint count, Native.Input[] inputs, int size)
+                {
+                    Volatile.Write(ref senderThread, Thread.CurrentThread.ManagedThreadId);
+                    foreach (Native.Input input in inputs) sent.Enqueue(input.Data.Mouse);
+                    return blocked ? 0 : count;
+                }, delegate { return default(MouseButtonListener.MouseInputTarget); }))
+            {
+                Action<int> waitForInput = delegate(int count)
+                {
+                    PumpUntil(delegate { return sent.Count >= count; }, "Queued mouse input reaches the sender");
+                };
+                Action clearInput = delegate
+                {
+                    Native.MouseInput ignored;
+                    while (sent.TryDequeue(out ignored)) { }
+                };
+                Check(!listener.ProcessMouseEvent(down, forward) && !listener.ProcessMouseEvent(wheel, wheelUp),
+                    "Disabled conversion leaves the non-trigger button and vertical wheel untouched");
+                listener.HorizontalScroll = true;
+                Check(!listener.ProcessMouseEvent(wheel, wheelUp), "Wheel alone stays vertical");
+                Check(listener.ProcessMouseEvent(down, back) && listener.ProcessMouseEvent(wheel, wheelDown) &&
+                    listener.ProcessMouseEvent(up, back), "Back plus wheel down consumes the full gesture");
+                waitForInput(1);
+                Native.MouseInput[] delivered = sent.ToArray();
+                Check(Volatile.Read(ref senderThread) != callerThread,
+                    "Mouse injection runs off the input callback thread");
+                Check(triggers == 0 && delivered.Length == 1 && delivered[0].Flags == 0x1000 &&
+                    unchecked((int)delivered[0].MouseData) == -120, "Down scrolls left without opening the assigned ring");
+                clearInput();
+                Check(listener.ProcessMouseEvent(down, forward) && listener.ProcessMouseEvent(wheel, wheelUp) &&
+                    listener.ProcessMouseEvent(up, forward), "Forward plus wheel up consumes the full gesture");
+                waitForInput(1);
+                delivered = sent.ToArray();
+                Check(delivered.Length == 1 && delivered[0].Flags == 0x1000 && delivered[0].MouseData == 60 &&
+                    !listener.ProcessMouseEvent(wheel, wheelUp), "Up scrolls right, preserves partial deltas and stops on release");
+                clearInput();
+                listener.ProcessMouseEvent(down, forward);
+                Check(sent.Count == 0, "Plain navigation waits for release so it cannot accompany scrolling");
+                listener.ProcessMouseEvent(up, forward);
+                waitForInput(2);
+                delivered = sent.ToArray();
+                Check(delivered.Length == 2 && delivered[0].Flags == 0x80 && delivered[1].Flags == 0x100 &&
+                    delivered[0].MouseData == 2 && delivered[1].MouseData == 2, "Plain Forward still sends one complete click");
+                listener.ProcessMouseEvent(down, back);
+                listener.ProcessMouseEvent(up, back);
+                PumpUntil(delegate { return triggers == 1; }, "A plain assigned side click still opens the ring");
+                clearInput();
+                listener.ProcessMouseEvent(down, back);
+                listener.ProcessMouseEvent(down, forward);
+                listener.ProcessMouseEvent(wheel, wheelUp);
+                listener.ProcessMouseEvent(up, back);
+                listener.ProcessMouseEvent(wheel, wheelDown);
+                listener.ProcessMouseEvent(up, forward);
+                waitForInput(2);
+                Check(sent.Count == 2 && triggers == 1, "Overlapping holds convert until the last release without replaying either click");
+                clearInput();
+                blocked = true;
+                listener.ProcessMouseEvent(down, forward);
+                Check(listener.ProcessMouseEvent(wheel, wheelUp) && listener.ProcessMouseEvent(up, forward),
+                    "The gesture remains consumed when horizontal delivery is blocked");
+                waitForInput(2);
+                delivered = sent.ToArray();
+                Check(delivered.Length == 2 && delivered[0].Flags == 0x1000 && delivered[1].Flags == 0x0800 &&
+                    delivered[1].MouseData == 60, "Blocked horizontal delivery retries the original vertical delta once");
+            }
+            Console.WriteLine("PASS: opt-in side-button horizontal scrolling, click preservation and trigger coexistence");
+        }
+
+        private static void TestNativeHorizontalScroll()
+        {
+            UIntPtr tag = new UIntPtr(0x4D443302);
+            IntPtr hook = IntPtr.Zero;
+            int horizontal = 0, vertical = 0, clicks = 0;
+            int triggerCount = 0;
+            Native.HookCallback observer = delegate(int code, IntPtr message, IntPtr data)
+            {
+                if (code >= 0)
+                {
+                    int kind = message.ToInt32();
+                    Native.MouseHookData input = (Native.MouseHookData)Marshal.PtrToStructure(data, typeof(Native.MouseHookData));
+                    if ((input.Flags & 1) != 0 && kind == 0x020E && unchecked((short)(input.MouseData >> 16)) == -120)
+                    {
+                        Interlocked.Increment(ref horizontal);
+                        return new IntPtr(1);
+                    }
+                    if (input.ExtraInfo.Equals(tag))
+                    {
+                        if (Native.CallNextHookEx(hook, code, message, data) == IntPtr.Zero)
+                        {
+                            if (kind == 0x020A) Interlocked.Increment(ref vertical);
+                            if (kind == 0x020B || kind == 0x020C) Interlocked.Increment(ref clicks);
+                        }
+                        return new IntPtr(1);
+                    }
+                }
+                return Native.CallNextHookEx(hook, code, message, data);
+            };
+            using (MouseButtonListener listener = new MouseButtonListener(MouseButtonTrigger.Back, delegate { triggerCount++; }))
+            {
+                listener.HorizontalScroll = true;
+                listener.Start();
+                using (HookThread probe = new HookThread(delegate
+                {
+                    hook = Native.SetWindowsHookEx(14, observer, Native.GetModuleHandle(null), 0);
+                    if (hook == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+                }, delegate { if (hook != IntPtr.Zero) Native.UnhookWindowsHookEx(hook); }))
+                {
+                    int size = Marshal.SizeOf(typeof(Native.Input));
+                    Action<uint, uint> send = delegate(uint flags, uint data)
+                    {
+                        Native.Input[] input = new Native.Input[1];
+                        input[0].Data.Mouse = new Native.MouseInput { Flags = flags, MouseData = data, ExtraInfo = tag };
+                        Check(Native.SendInput(1, input, size) == 1, "Windows accepted a native test mouse event");
+                    };
+                    send(0x80, 1);
+                    try
+                    {
+                        send(0x800, unchecked((uint)-120));
+                        PumpUntil(delegate { return Volatile.Read(ref horizontal) >= 1; }, "Windows delivers horizontal input through a later hook");
+                    }
+                    finally { send(0x100, 1); }
+                    send(0x800, 120);
+                    PumpUntil(delegate { return Volatile.Read(ref vertical) == 1; }, "The next standalone wheel stays vertical");
+                    Check(Volatile.Read(ref horizontal) == 1 && Volatile.Read(ref clicks) == 0 && triggerCount == 0,
+                        "The native gesture does not leak side clicks or open the ring");
+                }
+            }
+            GC.KeepAlive(observer);
         }
 
         private static void TestMediaKeys()
@@ -908,6 +1148,12 @@ namespace MD301Plus.Tests
                 layout.Size = new Size((int)(1240 * displayScale), (int)(880 * displayScale));
                 Application.DoEvents();
                 Check(!assignment.VerticalScroll.Visible, "Moving startup out of the button group removes its default-size scrollbar");
+                CheckBox sideways = (CheckBox)form.Controls.Find("HorizontalScroll", true)[0];
+                Check(sideways.Visible && sideways.Parent.ClientRectangle.Contains(sideways.Bounds) && !sideways.Checked,
+                    "Horizontal scrolling is visible and off in Settings by default");
+                sideways.Checked = true;
+                Check(form.ReadSettings().HorizontalScroll, "The checkbox updates the settings draft");
+                sideways.Checked = false;
                 CheckStartupFooter(form);
                 using (Bitmap image = new Bitmap(layout.Width, layout.Height))
                 {
@@ -1001,7 +1247,7 @@ namespace MD301Plus.Tests
                 {
                     selections++;
                     wasPreview = preview;
-                    if (!preview) ShortcutSender.Send(KeyboardShortcut.Parse(action.Command, false));
+                    if (!preview && action.Kind == "shortcut") ShortcutSender.Send(KeyboardShortcut.Parse(action.Command, false));
                 };
                 RingSettings media = RingSettings.CreateDefault();
                 media.Actions = RingSettings.Preset("Media");
@@ -1020,6 +1266,15 @@ namespace MD301Plus.Tests
                     ring.CompleteSelection(slot);
                     PumpUntil(delegate { return selections == chosenBefore + 1; }, "Explicit preview dispatches the selected media action");
                     Check(wasPreview && monitor.EventCount == before, "Explicit media previews stay inert and reset the previous mode");
+                }
+                for (int mode = 0; mode < 2; mode++)
+                {
+                    bool fromTrigger = mode == 0;
+                    int chosenBefore = selections;
+                    ring.ShowMenu(media, foreground, true, null, fromTrigger);
+                    ring.CompleteSelection(7);
+                    PumpUntil(delegate { return selections == chosenBefore + 1; }, "Spotify selection reaches the ring handler");
+                    Check(wasPreview != fromTrigger, "Spotify launches from the saved trigger but not from Preview ring");
                 }
                 int lastSelection = selections, events = monitor.EventCount;
                 ring.ShowMenu(RingSettings.CreateDefault(), foreground, true, null, true);
@@ -1342,6 +1597,8 @@ namespace MD301Plus.Tests
             Check(RingApplication.DetectMouse(RingSettings.G305X, missing, asleep) == RingSettings.G305X &&
                 RingApplication.DetectMouse(RingSettings.G305X, asleep, g305) == RingSettings.MD301,
                 "Automatic selection retains the last model when uncertain and recognizes an asleep MD301");
+            Check(RingApplication.DetectMouse(RingSettings.MD301, missing, asleep) == RingSettings.MD301,
+                "An unidentified Logitech receiver alone does not select G305");
             Check(LogitechBatteryReader.IsG305Name("G305 X SUPERLIGHT") &&
                 !LogitechBatteryReader.IsG305Name("G305") && !LogitechBatteryReader.IsG305Name(null),
                 "Only the identified G305 X SUPERLIGHT can supply a G305 battery");
@@ -1350,6 +1607,7 @@ namespace MD301Plus.Tests
                 LogitechBatteryReader.ReceiverProduct(@"\\?\hid#vid_046d&pid_c548#") == 0,
                 "Both known G305 receiver IDs are eligible without admitting unrelated products");
             int receiverPercent;
+            bool identifiedReceiver;
             LogitechReceiverQuery receiverQuery = delegate(string path, out int value, out bool identified)
             {
                 value = MouseBattery.Unknown;
@@ -1360,18 +1618,59 @@ namespace MD301Plus.Tests
                 value = path == "g305" ? 61 : 75;
                 return BatteryRead.Ok;
             };
-            Check(LogitechBatteryReader.ReadReceivers(new[] { "other", "g305" }, receiverQuery, out receiverPercent) == BatteryRead.Ok &&
-                receiverPercent == 61, "An unrelated receiver does not hide the identified G305");
-            Check(LogitechBatteryReader.ReadReceivers(new[] { "g305", "unknown" }, receiverQuery, out receiverPercent) == BatteryRead.Asleep &&
-                receiverPercent == MouseBattery.Unknown, "An unresponsive receiver cannot cause a different G305 battery to be attributed");
+            Check(LogitechBatteryReader.ReadReceivers(new[] { "other", "g305" }, receiverQuery, out receiverPercent, out identifiedReceiver) == BatteryRead.Ok &&
+                identifiedReceiver && receiverPercent == 61, "An unrelated receiver does not hide the identified G305");
+            Check(LogitechBatteryReader.ReadReceivers(new[] { "g305", "unknown" }, receiverQuery, out receiverPercent, out identifiedReceiver) == BatteryRead.Asleep &&
+                !identifiedReceiver && receiverPercent == MouseBattery.Unknown, "An unresponsive receiver cannot cause a different G305 battery to be attributed");
             Throws<IOException>(delegate
             {
-                LogitechBatteryReader.ReadReceivers(new[] { "g305", "second-g305" }, receiverQuery, out receiverPercent);
+                LogitechBatteryReader.ReadReceivers(new[] { "g305", "second-g305" }, receiverQuery, out receiverPercent, out identifiedReceiver);
             }, "Two identified G305 mice are not conflated");
+            Check(!identifiedReceiver && receiverPercent == MouseBattery.Unknown,
+                "Ambiguous receivers expose neither an identity nor a percentage");
             Throws<Win32Exception>(delegate
             {
-                LogitechBatteryReader.ReadReceivers(new[] { "g305", "denied" }, receiverQuery, out receiverPercent);
+                LogitechBatteryReader.ReadReceivers(new[] { "g305", "denied" }, receiverQuery, out receiverPercent, out identifiedReceiver);
             }, "A failed receiver is not silently treated as a different mouse");
+            foreach (bool fail in new[] { false, true })
+            {
+                using (MouseBattery identified = new MouseBattery(delegate(out int value, out bool named)
+                {
+                    return LogitechBatteryReader.ReadReceivers(new[] { "g305" }, delegate(string path, out int percent, out bool matches)
+                    {
+                        percent = MouseBattery.Unknown;
+                        matches = true;
+                        if (fail) throw new IOException("Battery query failed after identification.");
+                        return BatteryRead.Unsupported;
+                    }, out value, out named);
+                }, false))
+                {
+                    identified.Poll();
+                    Check(identified.Reading.State == (fail ? BatteryRead.Failed : BatteryRead.Unsupported) &&
+                        identified.Percent == MouseBattery.Unknown &&
+                        RingApplication.DetectMouse(RingSettings.MD301, missing, identified.Reading) == RingSettings.G305X,
+                        "A uniquely identified G305 is selected even without a battery reading");
+                }
+            }
+            bool exactNameKnown = false;
+            using (MouseBattery monitor = new MouseBattery(delegate(out int value, out bool named)
+            {
+                value = MouseBattery.Unknown;
+                named = exactNameKnown;
+                return BatteryRead.Asleep;
+            }, false))
+            {
+                int updates = 0;
+                monitor.Changed += delegate { updates++; };
+                monitor.Poll();
+                PumpUntil(delegate { return updates == 1; }, "The first asleep reading is published");
+                exactNameKnown = true;
+                monitor.Poll();
+                PumpUntil(delegate { return updates == 2; }, "A change in identity alone notifies Automatic detection");
+                Check(monitor.Reading.State == BatteryRead.Asleep && monitor.Percent == MouseBattery.Unknown &&
+                    RingApplication.DetectMouse(RingSettings.MD301, missing, monitor.Reading) == RingSettings.G305X,
+                    "Automatic detection uses the confirmed identity even when the battery state has not changed");
+            }
             byte[] request = LogitechBatteryReader.Request(8, 1, 0, 0);
             byte[] response = (byte[])request.Clone();
             response[4] = 61;
@@ -1563,6 +1862,26 @@ namespace MD301Plus.Tests
                     Check(File.ReadAllText(AppLog.FilePath).Contains("Ignored a repeated trigger"), "A bounced trigger is recorded in the log");
                 }
                 Throws<Win32Exception>(delegate { probe.Register(oldTrigger); }, "Tray application owns its configured trigger");
+                RingSettings scroll = original.Copy();
+                scroll.HorizontalScroll = true;
+                application.ApplySettings(scroll);
+                const System.Reflection.BindingFlags privateInstance =
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                TriggerRegistration registration = (TriggerRegistration)typeof(RingApplication)
+                    .GetField("registration", privateInstance).GetValue(application);
+                MouseButtonListener stoppedMouse = (MouseButtonListener)typeof(TriggerRegistration)
+                    .GetField("mouse", privateInstance).GetValue(registration);
+                stoppedMouse.Dispose();
+                Check(!registration.IsActive, "Stopping just the mouse listener leaves the combined registration unhealthy");
+                application.ApplySettings(scroll);
+                Check(registration.IsActive && store.Load().HorizontalScroll,
+                    "Saving the same keyboard binding repairs the mouse listener without registering the hotkey again");
+                Throws<Win32Exception>(delegate { probe.Register(oldTrigger); }, "Hotkey remains registered after mouse recovery");
+                ((MouseButtonListener)typeof(TriggerRegistration).GetField("mouse", privateInstance)
+                    .GetValue(registration)).Dispose();
+                application.ApplySettings(original);
+                Check(registration.IsActive && !store.Load().HorizontalScroll,
+                    "Disabling scrolling with a stopped listener leaves the keyboard binding active");
                 application.PauseTriggerForSetup();
                 Check(application.ActiveBinding == null, "Pause the trigger while recording the DPI key in Gear Link");
                 Check(application.TrayToolTip == AppInfo.TrayText("paused for button setup"), "The paused tray tooltip keeps the version");
@@ -1617,6 +1936,12 @@ namespace MD301Plus.Tests
                 application.ApplySettings(draft);
                 Check(store.Load().Trigger == "None" && !application.ActiveBinding.IsAssigned,
                     "Disabling assignment releases the mouse binding and persists the disabled state");
+                 draft.HorizontalScroll = true;
+                 application.ApplySettings(draft);
+                 Check(store.Load().HorizontalScroll && !application.ActiveBinding.IsAssigned,
+                    "Horizontal scrolling can be enabled without assigning a ring trigger");
+                 draft.HorizontalScroll = false;
+                 application.ApplySettings(draft);
                 Check(SettingsRequestWindow.Send(requestName), "Starting the app again reaches the running instance");
                 PumpUntil(delegate { return application.IsSettingsOpen; },
                     "Starting the app again opens Settings in the running instance");

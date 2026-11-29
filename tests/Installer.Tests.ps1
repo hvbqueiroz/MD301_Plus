@@ -140,11 +140,20 @@ try {
     Assert ($app.WaitForExit(15000)) 'the running app stops'
     Assert (Wait-For { -not (Test-AppRunning) } 15) 'the single-instance lock is released'
 
-    $code = Invoke-Installer $setupPath @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/MERGETASKS=!startup') 'upgrade.log'
+    $upgradeArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-')
+    Remove-ItemProperty -LiteralPath $runKey -Name $appName
+    $code = Invoke-Installer $setupPath $upgradeArgs 'upgrade-keep-startup-off.log'
+    Assert ($code -eq 0 -and $null -eq (Get-RunValue)) 'normal upgrade preserves a startup opt-out made after install'
+    $code = Invoke-Installer $setupPath ($upgradeArgs + '/MERGETASKS=startup') 'upgrade-enable-startup.log'
+    Assert ($code -eq 0 -and $startupCommand -eq (Get-RunValue)) 'an explicit installer option can enable startup'
+    $code = Invoke-Installer $setupPath ($upgradeArgs + '/MERGETASKS=!startup') 'upgrade.log'
     Assert ($code -eq 0) "installing over an existing install succeeds (exit code $code)"
     Assert (@(Get-UninstallEntry).Count -eq 1) 'installing again keeps one Installed apps entry'
     Assert ($null -eq (Get-RunValue)) 'clearing the sign-in option removes the sign-in entry'
     Assert (Test-Path -LiteralPath $shortcut) 'installing again keeps the Start menu shortcut'
+    New-ItemProperty -LiteralPath $runKey -Name $appName -Value $startupCommand -PropertyType String -Force | Out-Null
+    $code = Invoke-Installer $setupPath $upgradeArgs 'upgrade-keep-startup-on.log'
+    Assert ($code -eq 0 -and $startupCommand -eq (Get-RunValue)) 'normal upgrade preserves a startup opt-in made after install'
 
     $code = Invoke-Installer $uninstaller @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') 'uninstall.log'
     Assert ($code -eq 0) "silent uninstall succeeds (exit code $code)"

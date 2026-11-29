@@ -66,14 +66,14 @@ namespace MD301Plus
             return String.Equals(name, DeviceName, StringComparison.OrdinalIgnoreCase);
         }
 
-        internal static BatteryRead Read(out int percent)
+        internal static BatteryRead Read(out int percent, out bool identified)
         {
             List<string> paths = MouseBatteryReader.FindCollections("vid_046d", delegate(string path)
             {
                 ushort product = ReceiverProduct(path);
                 return product != 0 && MouseBatteryReader.IsProtocol(path, 0x046D, product, 0xFF00, 2, ReportLength, null);
             });
-            return ReadReceivers(paths, QueryReceiver, out percent);
+            return ReadReceivers(paths, QueryReceiver, out percent, out identified);
         }
 
         internal static ushort ReceiverProduct(string path)
@@ -84,39 +84,39 @@ namespace MD301Plus
             return 0;
         }
 
-        internal static BatteryRead ReadReceivers(IList<string> paths, LogitechReceiverQuery query, out int percent)
+        internal static BatteryRead ReadReceivers(IList<string> paths, LogitechReceiverQuery query, out int percent, out bool identified)
         {
             percent = MouseBattery.Unknown;
+            identified = false;
             BatteryRead match = BatteryRead.Missing;
+            int matchPercent = MouseBattery.Unknown;
             int matches = 0;
             bool unresolved = false;
             Exception failure = null;
             foreach (string path in paths)
             {
-                int value;
-                bool identified;
-                BatteryRead result;
-                try { result = query(path, out value, out identified); }
-                catch (Win32Exception error) { if (failure == null) failure = error; continue; }
-                catch (IOException error) { if (failure == null) failure = error; continue; }
-                if (!identified)
+                int value = MouseBattery.Unknown;
+                bool named = false;
+                BatteryRead result = BatteryRead.Failed;
+                try { result = query(path, out value, out named); }
+                catch (Win32Exception error) { if (failure == null) failure = error; }
+                catch (IOException error) { if (failure == null) failure = error; }
+                if (!named)
                 {
                     if (result != BatteryRead.Missing) unresolved = true;
                     continue;
                 }
                 matches++;
                 match = result;
-                percent = value;
+                matchPercent = value;
             }
             if (matches > 1)
                 throw new IOException("Multiple G305 X SUPERLIGHT mice were found; their battery cannot be identified safely.");
+            identified = matches == 1 && !unresolved;
             if (failure != null)
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
-            if (unresolved)
-            {
-                percent = MouseBattery.Unknown;
-                return BatteryRead.Asleep;
-            }
+            if (unresolved) return BatteryRead.Asleep;
+            if (match == BatteryRead.Ok) percent = matchPercent;
             return match;
         }
 

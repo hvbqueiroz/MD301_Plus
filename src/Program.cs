@@ -115,7 +115,7 @@ namespace MD301Plus
                 if (error != null) ReportActionError("Action failed", error);
             });
             Win32Exception registrationError = null;
-            try { registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing); }
+            try { registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing, settings.HorizontalScroll); }
             catch (Win32Exception ex) { registrationError = ex; }
             icon = CreateIcon();
             ring = new RingForm { Icon = icon };
@@ -204,7 +204,7 @@ namespace MD301Plus
         internal static string DetectMouse(string previous, BatteryReading md301, BatteryReading g305)
         {
             if (md301.State == BatteryRead.Ok || md301.State == BatteryRead.Asleep) return RingSettings.MD301;
-            if (md301.State == BatteryRead.Missing && g305.IsCurrent) return RingSettings.G305X;
+            if (md301.State == BatteryRead.Missing && (g305.Identified || g305.IsCurrent)) return RingSettings.G305X;
             return previous;
         }
 
@@ -273,8 +273,10 @@ namespace MD301Plus
         {
             next.Validate();
             TriggerBinding newTrigger = TriggerBinding.Parse(next.Trigger);
-            bool changed = registration == null || !registration.IsActive || !newTrigger.SameAs(registration.Binding);
-            TriggerRegistration candidate = changed ? new TriggerRegistration(newTrigger, ToggleRing) : registration;
+            bool changed = registration == null || !newTrigger.SameAs(registration.Binding);
+            TriggerRegistration candidate = changed ? new TriggerRegistration(newTrigger, ToggleRing, next.HorizontalScroll) : registration;
+            bool preparedMouse = !changed && (newTrigger.MouseButton != MouseButtonTrigger.None || next.HorizontalScroll) &&
+                candidate.PrepareMouse();
             bool saved = false;
             try
             {
@@ -284,7 +286,9 @@ namespace MD301Plus
             finally
             {
                 if (!saved && changed) candidate.Dispose();
+                if (!saved && preparedMouse && !candidate.HorizontalScroll) candidate.SetHorizontalScroll(false);
             }
+            if (!changed) candidate.SetHorizontalScroll(next.HorizontalScroll);
             TriggerRegistration previous = registration;
             settings = next.Copy();
             ShowBattery();
@@ -309,7 +313,7 @@ namespace MD301Plus
         internal void ResumeSavedTrigger()
         {
             if (registration != null) return;
-            registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing);
+            registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing, settings.HorizontalScroll);
             resumeMenu.Enabled = false;
             if (editor != null) editor.SetSetupPaused(false);
             tray.Text = AppInfo.TrayText(registration.Binding.Description);

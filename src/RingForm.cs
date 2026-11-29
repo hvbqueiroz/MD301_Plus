@@ -212,7 +212,7 @@ namespace MD301Plus
             get
             {
                 return "Eight actions, clockwise from the top. Press 1 through 8 to choose, or Escape to cancel. " +
-                    (preview ? mediaActive ? "Media controls are active; other actions are preview-only. " :
+                    (preview ? mediaActive ? "Media controls and Spotify are active; other actions are preview-only. " :
                         "Preview only; no actions will run. " : "") +
                     (batteryStatus == null ? RingPainter.BatteryDescription(battery) : batteryStatus.Description);
             }
@@ -379,8 +379,7 @@ namespace MD301Plus
                 RingAction action = index >= 0 ? settings.Actions[index] : null;
                 IntPtr target = source;
                 bool wasPreview = preview;
-                if (wasPreview && mediaActive && action != null && action.Kind == "shortcut" &&
-                    KeyboardShortcut.Parse(action.Command, false).IsMediaKey)
+                if (wasPreview && mediaActive && action != null && action.CanRunFromSettings())
                     wasPreview = false;
                 MenuInputCapture previous = capture;
                 CloseMenu();
