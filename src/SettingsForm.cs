@@ -41,6 +41,8 @@ namespace MD301Plus
         private EditorButton selectedButton;
         private string currentCategory = "Productivity";
         private bool dirty;
+        private bool closingForExit;
+        private bool confirmingClose;
         private bool initializing = true;
         private bool pausedForLaunch;
         private string savedTrigger;
@@ -611,6 +613,7 @@ namespace MD301Plus
                 }
             }
             catch (Win32Exception ex) { AppLog.ShowError(this, "Cannot detect button", ex); }
+            catch (InvalidOperationException ex) { AppLog.ShowError(this, "Cannot detect button", ex); }
             finally { IsCapturingButton = false; }
         }
 
@@ -686,6 +689,7 @@ namespace MD301Plus
             }
             catch (SettingsException ex) { status.Text = ex.Message + (IsSetupPaused ? " Ring remains paused; fix and save, or close to resume." : ""); }
             catch (Win32Exception ex) { SaveFailed(ex); }
+            catch (InvalidOperationException ex) { SaveFailed(ex); }
             catch (IOException ex) { SaveFailed(ex); }
             catch (UnauthorizedAccessException ex) { SaveFailed(ex); }
         }
@@ -706,6 +710,11 @@ namespace MD301Plus
         internal void NotifyTriggerReceived()
         {
             status.Text = "Saved trigger received (" + savedTrigger + "). Media controls and Spotify are active; other actions are preview-only.";
+        }
+
+        internal void ShowTriggerUnavailable(Exception error)
+        {
+            status.Text = "Trigger unavailable: " + error.Message + " Save a new binding or choose Resume saved ring in the tray.";
         }
 
         internal void ShowRecoveryNotice(string preservedFile)
@@ -790,14 +799,17 @@ namespace MD301Plus
                     SetSetupPaused(false);
                     status.Text = "Gear Link could not open. The saved ring has resumed.";
                 }
-                catch (Win32Exception resumeError)
-                {
-                    status.Text = "Gear Link could not open. The ring remains paused; choose Resume saved ring in the tray.";
-                    AppLog.Error("Resuming after a failed Gear Link launch", resumeError);
-                }
+                catch (ExternalException resumeError) { ReportGearLinkResumeFailure(resumeError); }
+                catch (InvalidOperationException resumeError) { ReportGearLinkResumeFailure(resumeError); }
             }
             pausedForLaunch = false;
             AppLog.ShowError(this, "Cannot open Gear Link", error);
+        }
+
+        private void ReportGearLinkResumeFailure(Exception error)
+        {
+            status.Text = "Gear Link could not open. The ring remains paused; choose Resume saved ring in the tray.";
+            AppLog.Error("Resuming after a failed Gear Link launch", error);
         }
 
         protected override void Dispose(bool disposing)
@@ -812,12 +824,30 @@ namespace MD301Plus
             Theme.FitToWorkingArea(this);
         }
 
+        internal bool CloseForExit()
+        {
+            if (confirmingClose || IsCapturingButton || HasModalEditor) return false;
+            closingForExit = true;
+            try { Close(); return IsDisposed; }
+            finally { closingForExit = false; }
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (dirty && MessageBox.Show(this, "Discard your unsaved ring and button changes?", "Unsaved changes",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                e.Cancel = true;
-            if (!e.Cancel && IsSetupPaused && resumeAfterSetup != null)
+            if (e.CloseReason != CloseReason.WindowsShutDown && dirty)
+            {
+                if (confirmingClose) { e.Cancel = true; return; }
+                confirmingClose = true;
+                try
+                {
+                    if (MessageBox.Show(this, "Discard your unsaved ring and button changes?", "Unsaved changes",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                        e.Cancel = true;
+                }
+                finally { confirmingClose = false; }
+            }
+            if (!e.Cancel && !closingForExit && e.CloseReason != CloseReason.WindowsShutDown &&
+                IsSetupPaused && resumeAfterSetup != null)
             {
                 try
                 {
@@ -825,6 +855,11 @@ namespace MD301Plus
                     SetSetupPaused(false);
                 }
                 catch (Win32Exception error)
+                {
+                    e.Cancel = true;
+                    AppLog.ShowError(this, "Cannot resume the saved ring", error);
+                }
+                catch (InvalidOperationException error)
                 {
                     e.Cancel = true;
                     AppLog.ShowError(this, "Cannot resume the saved ring", error);

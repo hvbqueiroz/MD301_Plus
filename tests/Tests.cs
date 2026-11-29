@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -1972,7 +1973,10 @@ namespace MD301Plus.Tests
         private static void TestWindowsShutdown(string directory)
         {
             SettingsStore store = new SettingsStore(Path.Combine(directory, "shutdown.json"));
-            store.Save(RingSettings.CreateDefault());
+            RingSettings settings = RingSettings.CreateDefault();
+            settings.Trigger = "Ctrl+Alt+Shift+F24";
+            store.Save(settings);
+            TestTriggerStartupRecovery(store);
             foreach (int endMessage in new[] { 0x0016, 0x0010 })
             {
                 string name = "MD301Plus.Shutdown.Test." + Guid.NewGuid().ToString("N");
@@ -1995,7 +1999,70 @@ namespace MD301Plus.Tests
                 Check(Native.FindWindowEx(IntPtr.Zero, IntPtr.Zero, null, name + ".Lifetime") == IntPtr.Zero,
                     "Disposing the app removes its shutdown receiver");
             }
+            string closeName = "MD301Plus.Close.Test." + Guid.NewGuid().ToString("N");
+            using (RingApplication application = new RingApplication(true, false, store, closeName))
+            {
+                application.PauseTriggerForSetup();
+                int exits = 0;
+                application.ThreadExit += delegate { exits++; };
+                SettingsForm form = Application.OpenForms.OfType<SettingsForm>().Single();
+                ToolStripItem exit = application.TrayMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Exit");
+                using (Form dialog = new Form())
+                {
+                    dialog.Shown += delegate
+                    {
+                        exit.PerformClick();
+                        dialog.Close();
+                    };
+                    dialog.ShowDialog(form);
+                }
+                Check(exits == 0 && application.IsSettingsOpen && form.IsSetupPaused,
+                    "Tray Exit does not close Settings under a modal editor");
+                FormClosingEventHandler cancel = delegate(object sender, FormClosingEventArgs e) { e.Cancel = true; };
+                form.FormClosing += cancel;
+                exit.PerformClick();
+                Check(exits == 0 && application.IsSettingsOpen && form.IsSetupPaused && application.ActiveBinding == null,
+                    "A canceled form close leaves Settings open and the ring paused");
+                form.FormClosing -= cancel;
+                exit.PerformClick();
+                exit.PerformClick();
+                Check(exits == 1 && !application.IsSettingsOpen && application.ActiveBinding == null,
+                    "An accepted close exits once without resuming the paused ring");
+            }
+            int resumes = 0;
+            using (BackgroundSettingsPreview form = new BackgroundSettingsPreview(settings, delegate { resumes++; }, true))
+            {
+                form.Show();
+                form.LoadPreset("Media");
+                IntPtr consent = SendMessage(form.Handle, 0x0011, IntPtr.Zero, new IntPtr(1));
+                Check(consent == new IntPtr(1) && resumes == 0 && form.Visible,
+                    "Dirty, paused Settings does not block the shutdown query or resume input hooks");
+            }
             Console.WriteLine("PASS: tray-only Windows shutdown, canceled shutdown and cleanup");
+        }
+
+        private static void TestTriggerStartupRecovery(SettingsStore store)
+        {
+            string name = "MD301Plus.Retry.Test." + Guid.NewGuid().ToString("N");
+            using (HotkeyWindow conflict = new HotkeyWindow())
+            {
+                conflict.Register(KeyboardShortcut.Parse(store.Load().Trigger, true));
+                using (RingApplication application = new RingApplication(false, false, store, name))
+                {
+                    ToolStripItem resume = application.TrayMenu.Items.Cast<ToolStripItem>()
+                        .Single(item => item.Text == "Resume saved ring");
+                    SettingsForm form = Application.OpenForms.OfType<SettingsForm>().Single();
+                    Check(application.ActiveBinding == null && application.IsSettingsOpen && resume.Enabled && !form.IsSetupPaused,
+                        "A startup conflict opens Settings without entering button setup mode");
+                    form.Close();
+                    Check(!application.IsSettingsOpen && application.ActiveBinding == null && resume.Enabled,
+                        "Settings can close while the startup conflict persists without dropping the retry option");
+                    conflict.Dispose();
+                    resume.PerformClick();
+                    Check(application.ActiveBinding != null && !resume.Enabled,
+                        "The saved trigger can be restored after the conflict clears");
+                }
+            }
         }
 
         private static void TestShellLauncher(string directory)

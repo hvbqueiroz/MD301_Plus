@@ -557,7 +557,7 @@ namespace MD301Plus
                 if (binding.MouseButton != MouseButtonTrigger.None || horizontalScroll) PrepareMouse();
                 SetHorizontalScroll(horizontalScroll);
             }
-            catch (Win32Exception)
+            catch
             {
                 Dispose();
                 throw;

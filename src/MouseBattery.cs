@@ -156,18 +156,19 @@ namespace MD301Plus
             percent = MouseBattery.Unknown;
             string path = cached;
             Exception failure = null;
+            BatteryRead result = BatteryRead.Missing;
             if (path != null)
             {
                 try
                 {
-                    BatteryRead cachedResult = query(path, out percent);
-                    if (cachedResult != BatteryRead.Missing) return cachedResult;
+                    result = query(path, out percent);
+                    if (result == BatteryRead.Ok) return result;
                 }
                 catch (Win32Exception error) { failure = error; }
                 catch (IOException error) { failure = error; }
-                cached = null;
+                if (result == BatteryRead.Missing) cached = null;
             }
-            BatteryRead result = BatteryRead.Missing;
+            percent = MouseBattery.Unknown;
             foreach (string candidate in collections())
             {
                 if (candidate == path) continue;
@@ -176,14 +177,25 @@ namespace MD301Plus
                 try { read = query(candidate, out value); }
                 catch (Win32Exception error) { if (failure == null) failure = error; continue; }
                 catch (IOException error) { if (failure == null) failure = error; continue; }
-                if (read == BatteryRead.Missing) continue;
-                cached = candidate;
-                result = read;
-                percent = value;
-                if (read == BatteryRead.Ok) return read;
+                if (read == BatteryRead.Ok)
+                {
+                    cached = candidate;
+                    percent = value;
+                    return read;
+                }
+                if (read == BatteryRead.Asleep && result == BatteryRead.Missing)
+                {
+                    result = read;
+                    cached = candidate;
+                }
             }
             if (failure != null)
             {
+                if (result == BatteryRead.Asleep)
+                {
+                    AppLog.Error("Checking alternate MD301 battery connections", failure);
+                    return result;
+                }
                 cached = null;
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             }

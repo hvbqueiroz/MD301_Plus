@@ -70,8 +70,9 @@ example `1.0.6.0`; that is the same release as **Version 1.0.6**.
 
 Open **Settings > Apps > Installed apps**, select **MD301 Plus**, and choose
 **Uninstall**. Windows handles Store removal, including stopping the running app.
-The app also handles Windows shutdown requests while running only in the
-notification area. Closing the Settings window is not the same as exiting the app.
+The app handles Windows shutdown requests without waiting for Settings edits to be
+saved. Closing Settings is not the same as exiting the app; choosing **Exit** from
+the tray asks before discarding unsaved edits.
 
 Removal may take several seconds while Windows stops processes and cleans up the
 package. Wait for the entry to disappear before retrying. To exit first, right-click
@@ -295,7 +296,9 @@ and assignment in Gear Link.
 A persistent **RING PAUSED FOR SETUP** notice stays visible until saving or
 resuming. If you close the editor without saving, the previous saved trigger
 is resumed. If resuming fails, the editor stays open and reports the error.
-The tray also offers **Resume saved ring**.
+The tray also offers **Resume saved ring**, including after a saved trigger could
+not start. If another app owns the shortcut, release it there and retry, or save
+a different shortcut.
 
 The recommended single-key mapping needs no ASUS macro companion. Multi-key
 Gear Link combinations may require one. After applying a device-side mapping,
