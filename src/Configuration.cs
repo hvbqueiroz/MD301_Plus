@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Text;
 using System.Threading;
 using System.Xml;
 
@@ -298,9 +299,16 @@ namespace MD301Plus
 
         public RingSettings Load()
         {
-            if (!File.Exists(FilePath))
-                return RingSettings.CreateDefault();
-            return Read(FilePath);
+            bool missing;
+            return Load(out missing);
+        }
+
+        internal RingSettings Load(out bool missing)
+        {
+            missing = false;
+            try { return Read(FilePath); }
+            catch (FileNotFoundException) { missing = true; return RingSettings.CreateDefault(); }
+            catch (DirectoryNotFoundException) { missing = true; return RingSettings.CreateDefault(); }
         }
 
         public RingSettings LoadBackup()
@@ -310,13 +318,20 @@ namespace MD301Plus
 
         private static RingSettings Read(string path)
         {
-            if (new FileInfo(path).Length > 131072)
-                throw new SettingsException("The settings file is larger than 128 KB. It has not been changed.");
             try
             {
-                using (FileStream stream = File.OpenRead(path))
+                const int maxBytes = 128 * 1024;
+                byte[] data = null;
+                RetryFileOperation(delegate
                 {
-                    RingSettings settings = (RingSettings)new DataContractJsonSerializer(typeof(RingSettings)).ReadObject(stream);
+                    using (BinaryReader input = new BinaryReader(File.OpenRead(path)))
+                        data = input.ReadBytes(maxBytes + 1);
+                });
+                if (data.Length > maxBytes)
+                    throw new SettingsException("The settings file is larger than 128 KB. It has not been changed.");
+                using (MemoryStream json = new MemoryStream(DecodeJson(data), false))
+                {
+                    RingSettings settings = (RingSettings)new DataContractJsonSerializer(typeof(RingSettings)).ReadObject(json);
                     if (settings == null)
                         throw new SettingsException("The settings file must contain an object.");
                     settings.Validate();
@@ -339,6 +354,37 @@ namespace MD301Plus
             {
                 throw new SettingsException("Invalid settings JSON. The original file has not been changed: " + path, ex);
             }
+            catch (DecoderFallbackException ex)
+            {
+                throw new SettingsException("Invalid settings encoding. The original file has not been changed: " + path, ex);
+            }
+        }
+
+        private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+        private static readonly Encoding Utf16LE = new UnicodeEncoding(false, true, true);
+        private static readonly Encoding Utf16BE = new UnicodeEncoding(true, true, true);
+        private static readonly Encoding[] BomEncodings = {
+            new UTF32Encoding(false, true, true), new UTF32Encoding(true, true, true),
+            Utf16LE, Utf16BE, new UTF8Encoding(true, true)
+        };
+
+        private static byte[] DecodeJson(byte[] data)
+        {
+            // Match the four-byte UTF-32 preambles before the overlapping UTF-16 preamble.
+            foreach (Encoding encoding in BomEncodings)
+            {
+                byte[] preamble = encoding.GetPreamble();
+                if (data.Length < preamble.Length) continue;
+                int i = 0;
+                while (i < preamble.Length && data[i] == preamble[i]) i++;
+                if (i == preamble.Length)
+                    return StrictUtf8.GetBytes(encoding.GetString(data, i, data.Length - i));
+            }
+            // JSON starts with an ASCII token or whitespace, so its first UTF-16 code unit identifies the byte order.
+            if (data.Length >= 2 && ((data[0] == 0) != (data[1] == 0)))
+                return StrictUtf8.GetBytes((data[0] == 0 ? Utf16BE : Utf16LE).GetString(data));
+            StrictUtf8.GetCharCount(data);
+            return data;
         }
 
         public void Save(RingSettings settings)

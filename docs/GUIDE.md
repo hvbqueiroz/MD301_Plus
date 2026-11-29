@@ -312,7 +312,10 @@ top of Settings and click **Save changes**. Hold either side button and roll
 the wheel down to scroll left, or up to scroll right. This works independently
 of the ring assignment on mice that send standard Windows Back and Forward
 events. A side-button tap still navigates or opens the ring if assigned, but a
-scroll gesture does neither. The option is off by default. If your mouse's
+scroll gesture does neither. When this option is on, a hold without scrolling
+becomes a tap on release; turn it off for apps that use side-button holds.
+Replayed clicks and scrolling may not reach apps running as administrator.
+The option is off by default. If your mouse's
 companion software already remaps this gesture, use only one remapping.
 
 The mouse must emit an ordinary Back (`XBUTTON1`), Forward (`XBUTTON2`), or
@@ -456,17 +459,24 @@ requirements still apply, such as enabling clipboard history.
   or opening an app cannot stall them. Input listener startup has a two-second
   deadline; shutdown releases hooks on their owning thread without waiting on
   the editor. A listener still stopping must finish before a replacement starts.
+  Saving the current assignment or resuming/unlocking Windows refreshes the
+  persistent mouse hook in the background without re-registering keyboard
+  hotkeys. An open ring keeps priority until it closes. Saving preserves
+  in-progress gestures; sleep or session changes discard them because the
+  listener may have missed a button release. If the listener thread has stopped,
+  use **Resume saved ring** in the tray or save the assignment again.
   Number keys and Escape already held when the ring opens stay with the original
   app until released; only a fresh captured press/release selects an action.
-  Application launches and Gear Link browser requests use an isolated STA helper
-  process. Windows binds the helper to the tray process's lifetime before it can
+  Application launches, Gear Link, and the Windows Startup settings link use an
+  isolated STA helper process. Windows binds the helper to the tray process's lifetime before it can
   check the target or issue a shell request, so exiting or crashing MD301 Plus
   cannot leave a helper to launch an app later. Apps already launched are not
   terminated with the helper. A launch taking more than ten seconds stops that helper and reports
   an error, without queuing delayed launches. Windows may already have accepted
   the request, so check whether the target opened before trying again.
   There is no key history, telemetry, network service, or firmware modification.
-  The app itself writes no registry keys. The installer adds the Start menu
+  The desktop app changes the current user's sign-in entry when you use its startup checkbox.
+  The installer adds the Start menu
   shortcut, the Installed apps entry, and the optional sign-in entry under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; uninstalling removes
   them. A launch action can open its configured URL
@@ -480,6 +490,8 @@ requirements still apply, such as enabling clipboard history.
   Cancel exits without changing the file. Recovery keeps the original bytes in
   a uniquely named `settings.json.damaged-*.json` file, preserves the existing
   backup, and leaves the trigger unassigned until you choose and save one.
+  Reads retry short-lived file locks. If Windows continues to deny access,
+  startup offers to retry without changing the saved file.
   Exit the app before
   manually editing the file. The `trigger` accepts `None`, `Mouse4`, `Mouse5`,
   `MiddleMouse`, or a keyboard shortcut; existing version-1 keyboard settings

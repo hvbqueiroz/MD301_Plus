@@ -115,6 +115,7 @@ namespace MD301Plus
         private const ushort VendorUsagePage = 0xFF01;
         private const int TimeoutMs = 1000;
         private static string cachedPath;
+        private static Exception alternateFailure;
 
         internal static byte[] BuildRequest()
         {
@@ -162,7 +163,11 @@ namespace MD301Plus
                 try
                 {
                     result = query(path, out percent);
-                    if (result == BatteryRead.Ok) return result;
+                    if (result == BatteryRead.Ok)
+                    {
+                        alternateFailure = null;
+                        return result;
+                    }
                 }
                 catch (Win32Exception error) { failure = error; }
                 catch (IOException error) { failure = error; }
@@ -181,6 +186,7 @@ namespace MD301Plus
                 {
                     cached = candidate;
                     percent = value;
+                    alternateFailure = null;
                     return read;
                 }
                 if (read == BatteryRead.Asleep && result == BatteryRead.Missing)
@@ -193,12 +199,16 @@ namespace MD301Plus
             {
                 if (result == BatteryRead.Asleep)
                 {
-                    AppLog.Error("Checking alternate MD301 battery connections", failure);
+                    if (alternateFailure == null || alternateFailure.GetType() != failure.GetType() ||
+                        alternateFailure.HResult != failure.HResult || alternateFailure.Message != failure.Message)
+                        AppLog.Error("Checking alternate MD301 battery connections", failure);
+                    alternateFailure = failure;
                     return result;
                 }
                 cached = null;
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             }
+            alternateFailure = null;
             return result;
         }
 
@@ -490,7 +500,8 @@ namespace MD301Plus
         internal void Refresh()
         {
             int now = tickCount();
-            if (disposed || unchecked(now - lastRefresh) < RefreshThrottleMs) return;
+            if (disposed || Thread.VolatileRead(ref busy) != 0 ||
+                unchecked((uint)(now - lastRefresh)) < RefreshThrottleMs) return;
             lastRefresh = now;
             ThreadPool.QueueUserWorkItem(delegate { Poll(); });
         }
@@ -534,6 +545,10 @@ namespace MD301Plus
                 if (disposed) return;
                 try { context.Post(delegate { RaiseChanged(); }, null); }
                 catch (InvalidOperationException error)
+                {
+                    if (!disposed) AppLog.Error("Dispatching battery status", error);
+                }
+                catch (InvalidAsynchronousStateException error)
                 {
                     if (!disposed) AppLog.Error("Dispatching battery status", error);
                 }

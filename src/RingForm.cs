@@ -157,7 +157,7 @@ namespace MD301Plus
         private readonly ToolTip batteryTip = new ToolTip { InitialDelay = 350, AutoPopDelay = 10000 };
         private RingGeometry geometry;
         private RingSettings settings;
-        private MenuInputCapture capture;
+        private volatile MenuInputCapture capture;
         private IntPtr source;
         private int hovered = -1;
         private int battery = MouseBattery.Unknown;
@@ -167,6 +167,8 @@ namespace MD301Plus
         private bool mediaActive;
         private int generation;
         internal event Action<RingAction, IntPtr, bool> ActionChosen;
+        internal event Action CaptureClosed;
+        internal bool HasCapture { get { return capture != null; } }
 
         internal int BatteryPercent
         {
@@ -420,8 +422,11 @@ namespace MD301Plus
             }
             Hide();
             MenuInputCapture previous = capture;
+            if (previous == null) return;
+            previous.Dispose();
             capture = null;
-            if (previous != null) previous.Dispose();
+            Action closed = CaptureClosed;
+            if (closed != null) closed();
         }
 
         protected override void OnPaint(PaintEventArgs e)

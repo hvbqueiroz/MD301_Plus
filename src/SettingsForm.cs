@@ -15,6 +15,7 @@ namespace MD301Plus
         private readonly Action pauseForSetup;
         private readonly Action resumeAfterSetup;
         private readonly ActionLauncher launcher;
+        private readonly ActionLauncher startupLauncher;
         private readonly ActionDragSession drag = new ActionDragSession();
         private readonly RadioButton[] sourceChoices;
         private readonly TextBox dpiKey;
@@ -120,7 +121,8 @@ namespace MD301Plus
             {
                 Name = "HorizontalScroll", Text = "Hold Back or Forward to scroll sideways",
                 Checked = settings.HorizontalScroll, AutoSize = true,
-                AccessibleDescription = "Hold either side button and roll the wheel down for left or up for right."
+                AccessibleDescription = "Hold either side button and roll the wheel down for left or up for right. " +
+                    "Without scrolling, a press becomes a tap on release. Replayed input may not reach administrator apps."
             };
             horizontalScroll.CheckedChanged += delegate { MarkDirty("Horizontal scrolling changed. Save to apply it."); };
             headerOptions.Controls.Add(horizontalScroll);
@@ -412,11 +414,22 @@ namespace MD301Plus
                 LinkColor = Theme.Accent, ActiveLinkColor = Theme.Text, VisitedLinkColor = Theme.Accent,
                 Margin = new Padding(3, 14, 3, 3)
             };
+            Action<Exception> startupOpened = delegate(Exception error)
+            {
+                startupSettings.Enabled = true;
+                if (error != null) AppLog.ShowError(this, "Cannot open Startup settings", error);
+            };
+            startupLauncher = openLink == null ? new ActionLauncher(startupOpened) : new ActionLauncher(openLink, startupOpened);
             startupSettings.LinkClicked += delegate
             {
-                try { ShellLauncher.Open("ms-settings:startupapps"); }
-                catch (Win32Exception ex) { AppLog.ShowError(this, "Cannot open Startup settings", ex); }
-                catch (InvalidOperationException ex) { AppLog.ShowError(this, "Cannot open Startup settings", ex); }
+                if (startupLauncher.IsBusy) return;
+                try
+                {
+                    startupLauncher.Open(LaunchProcess.StartupSettingsTarget);
+                    startupSettings.Enabled = false;
+                }
+                catch (Win32Exception ex) { startupOpened(ex); }
+                catch (InvalidOperationException ex) { startupOpened(ex); }
             };
             startupPreferences.Controls.Add(startupSettings);
             Activated += delegate { if (!ShellLauncher.IsPackaged) RefreshStartup(); };
@@ -823,6 +836,7 @@ namespace MD301Plus
         protected override void Dispose(bool disposing)
         {
             if (disposing && launcher != null) launcher.Dispose();
+            if (disposing && startupLauncher != null) startupLauncher.Dispose();
             base.Dispose(disposing);
         }
 

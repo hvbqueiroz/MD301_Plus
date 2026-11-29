@@ -98,6 +98,40 @@ namespace MD301Plus
         internal bool IsRunning { get { return !disposed && Thread.VolatileRead(ref stopped) == 0 && thread.IsAlive; } }
         internal bool IsStopped { get { return Thread.VolatileRead(ref stopped) != 0; } }
 
+        internal void RunAsync(Action operation, Action<Exception> completed, Action timedOut = null)
+        {
+            Control window = dispatcher;
+            if (!IsRunning || window == null)
+                throw new InvalidOperationException("The input listener has stopped.");
+            TaskCompletionSource<Exception> result = new TaskCompletionSource<Exception>();
+            window.BeginInvoke(new Action(delegate
+            {
+                if (disposed) return;
+                try { operation(); result.TrySetResult(null); }
+                catch (Win32Exception error) { result.TrySetResult(error); }
+            }));
+            Task finished = Task.WhenAny(result.Task, stoppedCompletion.Task);
+            finished.ContinueWith(delegate
+            {
+                if (disposed) return;
+                Exception error = result.Task.IsCompleted ? result.Task.Result :
+                    new InvalidOperationException("The input listener stopped during recovery.");
+                PostToOwner(delegate { if (!disposed) completed(error); }, "Reporting input listener recovery", true);
+            }, TaskScheduler.Default);
+            if (timedOut == null) return;
+            CancellationTokenSource deadline = new CancellationTokenSource();
+            Task.WhenAny(finished, Task.Delay(StartupTimeoutMs, deadline.Token)).ContinueWith(delegate
+            {
+                deadline.Cancel();
+                deadline.Dispose();
+                if (disposed || finished.IsCompleted) return;
+                PostToOwner(delegate
+                {
+                    if (!disposed && !finished.IsCompleted) timedOut();
+                }, "Reporting stalled input listener recovery", true);
+            }, TaskScheduler.Default);
+        }
+
         private static bool HasStoppingThreads()
         {
             lock (stopLock) return stopping != 0;
@@ -111,25 +145,30 @@ namespace MD301Plus
                 deadline.Cancel();
                 deadline.Dispose();
                 bool finished = stoppedCompletion.Task.IsCompleted;
-                try { owner.Post(delegate { callback(finished); }, null); }
-                catch (InvalidOperationException error) { AppLog.Error("Completing input listener cleanup", error); }
+                PostToOwner(delegate { callback(finished); }, "Completing input listener cleanup", false);
             }, TaskScheduler.Default);
         }
 
         private void ReportFailure(Exception error)
         {
             AppLog.Error("Input listener stopped", error);
-            try
+            if (!disposed) PostToOwner(delegate
             {
-                if (!disposed) owner.Post(delegate
-                {
-                    if (!disposed) AppLog.ShowError(null, "Input listener stopped",
-                        new InvalidOperationException("Save your button assignment again, or restart MD301 Plus.", error));
-                }, null);
+                if (!disposed) AppLog.ShowError(null, "Input listener stopped",
+                    new InvalidOperationException("Save your button assignment again, or restart MD301 Plus.", error));
+            }, "Reporting an input listener failure", true);
+        }
+
+        private void PostToOwner(Action callback, string operation, bool skipDuringShutdown)
+        {
+            try { owner.Post(delegate { callback(); }, null); }
+            catch (InvalidOperationException error)
+            {
+                if (!skipDuringShutdown || !disposed) AppLog.Error(operation, error);
             }
-            catch (InvalidOperationException dispatchError)
+            catch (InvalidAsynchronousStateException error)
             {
-                if (!disposed) AppLog.Error("Reporting an input listener failure", dispatchError);
+                if (!skipDuringShutdown || !disposed) AppLog.Error(operation, error);
             }
         }
 
@@ -146,6 +185,10 @@ namespace MD301Plus
             {
                 try { window.BeginInvoke(new Action(Application.ExitThread)); }
                 catch (InvalidOperationException error)
+                {
+                    if (!IsStopped) ThreadPool.QueueUserWorkItem(delegate { AppLog.Error("Stopping the input listener", error); });
+                }
+                catch (InvalidAsynchronousStateException error)
                 {
                     if (!IsStopped) ThreadPool.QueueUserWorkItem(delegate { AppLog.Error("Stopping the input listener", error); });
                 }
