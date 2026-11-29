@@ -679,11 +679,35 @@ To publish MD301 Plus in the Microsoft Store:
 
 MD301 Plus is published at
 [apps.microsoft.com/detail/9PG3VJDNT81F](https://apps.microsoft.com/detail/9PG3VJDNT81F).
-To publish an update, raise the version as described in
-[Portable download and verification](#portable-download-and-verification),
-download the `MD301Plus-Store` artifact from that build, select **Start update**
-on the app's Partner Center overview, upload the new `MD301Plus.msix` on the
-**Packages** page, and submit it for certification.
+After a version bump is merged into `main`, the **Build** workflow can submit
+its tested MSIX to Microsoft for certification. PR builds, direct pushes,
+and release tags never submit automatically.
+Use branch protection on `main` to require a pull request and the **Build, test
+and package** check rather than allowing direct pushes.
+
+To enable automatic submissions for the already-published Store app:
+
+1. Follow [Microsoft's submission API setup](https://learn.microsoft.com/windows/uwp/monetize/create-and-manage-submissions-using-windows-store-services#prerequisites)
+   to associate an Entra application with Partner Center and give it the Manager role.
+2. In GitHub **Settings > Environments**, open `microsoft-store` (create it if
+   missing), restrict it to the `main` branch, and add environment secrets `STORE_TENANT_ID`,
+   `STORE_CLIENT_ID`, and `STORE_CLIENT_SECRET`.
+3. Set the repository Actions variable `STORE_AUTO_SUBMIT` to `true`. If the
+   release is already on `main`, manually run **Build** on `main`; otherwise
+   the next merge triggers it.
+
+The job skips versions that are already published or older. It stops if a draft
+or another submission is pending. To discard an uncommitted draft and replace
+it, manually run **Build** on `main` and enter its exact ID in
+`replace_store_draft`. This discards the draft's changes; submissions already
+under review cannot be replaced. Check Partner Center before retrying a failed
+or interrupted run.
+Successful submission starts Microsoft's process; it does not mean the update
+is live. The workflow preserves the existing Store publish mode.
+
+For a manual update, download the `MD301Plus-Store` artifact from a successful
+`main` build, select **Start update** in Partner Center, upload `MD301Plus.msix`
+on the **Packages** page, and submit it for certification.
 
 ### Portable download and verification
 
