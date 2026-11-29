@@ -119,8 +119,10 @@ namespace MD301Plus
                         if (verifying) clock.Restart();
                         BatteryRead result = Query(handle, clock, request, out reply);
                         if (result == BatteryRead.Asleep) return null;
+                        if (result == BatteryRead.Missing)
+                            throw new IOException("The G305 X SUPERLIGHT or its receiver disconnected.");
                         if (result != BatteryRead.Ok)
-                            throw new IOException("The mouse did not confirm the polling rate.");
+                            throw new IOException("The mouse rejected the polling rate request.");
                         if (function == 3) verifying = true;
                         return reply;
                     }, out canCycle);
@@ -141,22 +143,23 @@ namespace MD301Plus
             if (cycle && canCycle)
             {
                 byte next = (byte)(current == 1 || current == 2 ? current + 1 : 1);
-                RequirePollingReply(query(feature, 3, next, 0));
+                RequirePollingReply(query(feature, 3, next, 0), true);
                 byte[] confirmed = query(feature, 2, 1, 0);
                 if (confirmed == null)
                 {
                     Thread.Sleep(50);
                     confirmed = query(feature, 2, 1, 0);
                 }
-                current = RequirePollingReply(confirmed)[4];
+                current = RequirePollingReply(confirmed, true)[4];
                 if (current != next) throw new IOException("The mouse did not apply the requested polling rate.");
             }
                 return rates[current];
             }
 
-            private static byte[] RequirePollingReply(byte[] reply)
+            private static byte[] RequirePollingReply(byte[] reply, bool changing = false)
             {
-                if (reply == null) throw new IOException("The mouse did not confirm the polling rate.");
+                if (reply == null) throw new IOException(changing ? "The mouse did not confirm the polling rate change." :
+                    "The mouse did not respond. Wake it and retry.");
                 return reply;
             }
 

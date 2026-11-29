@@ -1648,7 +1648,16 @@ namespace MD301Plus.Tests
                     attempts++;
                     return null;
                 };
-                Throws<IOException>(delegate { LogitechBatteryReader.PollingRate(true, busy, out canCycle); },
+                Throws<IOException>(delegate
+                {
+                    try { LogitechBatteryReader.PollingRate(true, busy, out canCycle); }
+                    catch (IOException error)
+                    {
+                        Check(error.Message.Contains(unanswered == 2 ? "Wake it" : "confirm the polling rate change"),
+                            "An unanswered read and an unconfirmed change have distinct recovery messages");
+                        throw;
+                    }
+                },
                     "An unanswered initial read or set fails without confirming");
                 Check(attempts == 1, "The initial read and set are never retried");
             }
