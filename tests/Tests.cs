@@ -1998,7 +1998,7 @@ namespace MD301Plus.Tests
                         detecting.Close();
                     };
                     timer.Start();
-                    typeof(SettingsForm).GetMethod("CaptureButton", privateInstance).Invoke(inputEditor, null);
+                    inputEditor.CaptureButton();
                 }
                 Check(captureKeptPriority, "Session recovery leaves the button-detection dialog ahead of the persistent hook");
                 PumpUntil(delegate { return !(bool)rearmingField.GetValue(stillRunning) && (IntPtr)hookField.GetValue(stillRunning) != hook; },

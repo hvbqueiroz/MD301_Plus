@@ -37,6 +37,7 @@ namespace MD301Plus.Tests
             TestPaletteEnter();
             TestUiFailureMode(directory);
             TestHookThread();
+            TestHookOperationDeadline();
             TestMouseRearm();
             TestMenuThreadDispatch();
             TestMenuKeyboardOwnership();
@@ -342,15 +343,48 @@ namespace MD301Plus.Tests
             Console.WriteLine("PASS: input-thread isolation through a UI stall, native callbacks and startup/shutdown cleanup");
         }
 
-        private static void TestMouseRearm()
+        private static void TestHookOperationDeadline()
         {
-            const int down = 0x020B, up = 0x020C;
-            const uint back = 1u << 16, forward = 2u << 16;
-            int triggers = 0, taps = 0;
+            int calls = 0;
             Exception failure = null;
             bool complete = false, timedOut = false;
             using (ManualResetEvent stalled = new ManualResetEvent(false))
             using (ManualResetEventSlim release = new ManualResetEventSlim())
+            using (HookThread worker = new HookThread(delegate { }, delegate { }))
+            {
+                worker.RunAsync(delegate
+                {
+                    Stopwatch stall = Stopwatch.StartNew();
+                    stalled.Set();
+                    while (!release.IsSet && stall.ElapsedMilliseconds < 8000) Thread.Sleep(10);
+                }, delegate { });
+                try
+                {
+                    Check(stalled.WaitOne(1500), "The hook worker is not ready to process recovery");
+                    Stopwatch clock = Stopwatch.StartNew();
+                    worker.RunAsync(delegate { Interlocked.Increment(ref calls); }, delegate(Exception error)
+                    {
+                        failure = error;
+                        complete = true;
+                    }, delegate { timedOut = true; });
+                    Check(!complete && clock.ElapsedMilliseconds < 1000, "Mouse rearm does not wait on a stalled hook worker");
+                    PumpUntil(delegate { return timedOut; }, "A stalled hook worker reports a bounded recovery timeout",
+                        HookThread.StartupTimeoutMs + 2000);
+                    Check(Thread.VolatileRead(ref calls) == 0 && !complete, "The timeout does not report successful recovery");
+                }
+                finally { release.Set(); }
+                PumpUntil(delegate { return complete; }, "Recovery reports completion after the blocked worker resumes");
+                Check(failure == null && Thread.VolatileRead(ref calls) == 1, "The delayed recovery runs exactly once");
+            }
+        }
+
+        private static void TestMouseRearm()
+        {
+            const int down = 0x020B, up = 0x020C;
+            const uint back = 1u << 16, forward = 2u << 16;
+            int triggers = 0, taps = 0, duplicate = 0;
+            Exception failure = null;
+            bool complete = false;
             using (MouseButtonListener listener = new MouseButtonListener(MouseButtonTrigger.Back, delegate { triggers++; },
                 send: delegate(uint count, Native.Input[] input, int size)
                 {
@@ -364,31 +398,8 @@ namespace MD301Plus.Tests
                     BindingFlags.Instance | BindingFlags.NonPublic).GetValue(listener);
                 Check(listener.ProcessMouseEvent(down, back) && listener.ProcessMouseEvent(down, forward),
                     "The listener owns the trigger press and deferred navigation tap before rearm");
-                worker.RunAsync(delegate
-                {
-                    Stopwatch stall = Stopwatch.StartNew();
-                    stalled.Set();
-                    while (!release.IsSet && stall.ElapsedMilliseconds < 8000) Thread.Sleep(10);
-                }, delegate { });
-                try
-                {
-                    Check(stalled.WaitOne(1500), "The hook worker is not ready to process recovery");
-                    Stopwatch clock = Stopwatch.StartNew();
-                    listener.Rearm(delegate(Exception error, bool deferred)
-                    {
-                        if (error is TimeoutException) { timedOut = true; return; }
-                        failure = error;
-                        complete = true;
-                    });
-                    Check(!complete && clock.ElapsedMilliseconds < 1000, "Mouse rearm does not wait on a stalled hook worker");
-                    listener.Rearm(delegate { throw new TestFailure("Concurrent rearm requests must coalesce."); });
-                    PumpUntil(delegate { return timedOut; }, "A stalled hook worker reports a bounded recovery timeout",
-                        HookThread.StartupTimeoutMs + 2000);
-                    Exception retry = null;
-                    listener.Rearm(delegate(Exception error, bool deferred) { retry = error; });
-                    Check(retry is TimeoutException && !complete, "An explicit retry reports the stall without queuing a duplicate reinstall");
-                }
-                finally { release.Set(); }
+                listener.Rearm(delegate(Exception error, bool deferred) { failure = error; complete = true; });
+                listener.Rearm(delegate { duplicate++; });
                 PumpUntil(delegate { return complete; }, "The mouse hook rearm reports completion on the UI thread");
                 Check(failure == null && listener.IsRunning, "The existing listener has a working replacement hook");
                 Check(listener.ProcessMouseEvent(up, back) && listener.ProcessMouseEvent(up, forward),
@@ -418,6 +429,7 @@ namespace MD301Plus.Tests
                 Check(listener.ProcessMouseEvent(down, forward) && listener.ProcessMouseEvent(up, forward),
                     "A fresh press replaces a discarded gesture whose release was missed");
                 PumpUntil(delegate { return Thread.VolatileRead(ref taps) == 2; }, "Only the fresh tap replays after recovery");
+                Check(duplicate == 0, "Concurrent rearm requests coalesce");
             }
         }
 

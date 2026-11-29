@@ -251,7 +251,12 @@ namespace MD301Plus
             assignment.Controls.Add(setup);
             capture = Button("Detect side / wheel button", false);
             capture.Width = 228;
-            capture.Click += delegate { CaptureButton(); };
+            capture.Click += delegate
+            {
+                try { CaptureButton(); }
+                catch (Win32Exception ex) { AppLog.ShowError(this, "Cannot detect button", ex); }
+                catch (InvalidOperationException ex) { AppLog.ShowError(this, "Cannot detect button", ex); }
+            };
             assignment.Controls.Add(capture);
 
             TableLayoutPanel center = new TableLayoutPanel
@@ -618,7 +623,7 @@ namespace MD301Plus
             }
         }
 
-        private void CaptureButton()
+        internal void CaptureButton()
         {
             capturingButton = true;
             try
@@ -629,8 +634,6 @@ namespace MD301Plus
                     if (captureForm.ShowDialog(this) == DialogResult.OK) SelectMouseButton(captureForm.SelectedButton);
                 }
             }
-            catch (Win32Exception ex) { AppLog.ShowError(this, "Cannot detect button", ex); }
-            catch (InvalidOperationException ex) { AppLog.ShowError(this, "Cannot detect button", ex); }
             finally
             {
                 capturingButton = false;
