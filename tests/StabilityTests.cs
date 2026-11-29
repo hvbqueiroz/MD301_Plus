@@ -37,7 +37,7 @@ namespace MD301Plus.Tests
             TestPaletteEnter();
             TestUiFailureMode(directory);
             TestHookThread();
-            TestHookOperationDeadline();
+            TestMouseRearmDeadline();
             TestMouseRearm();
             TestMenuThreadDispatch();
             TestMenuKeyboardOwnership();
@@ -343,15 +343,27 @@ namespace MD301Plus.Tests
             Console.WriteLine("PASS: input-thread isolation through a UI stall, native callbacks and startup/shutdown cleanup");
         }
 
-        private static void TestHookOperationDeadline()
+        private static void TestMouseRearmDeadline()
         {
-            int calls = 0;
+            int calls = 0, timeouts = 0;
             Exception failure = null;
-            bool complete = false, timedOut = false;
+            bool complete = false, deferred = false;
             using (ManualResetEvent stalled = new ManualResetEvent(false))
             using (ManualResetEventSlim release = new ManualResetEventSlim())
             using (HookThread worker = new HookThread(delegate { }, delegate { }))
+            using (MouseButtonListener listener = new MouseButtonListener(MouseButtonTrigger.Back, delegate { }))
             {
+                // Exercise listener bookkeeping without stalling a registered global hook.
+                typeof(MouseButtonListener).GetField("worker", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .SetValue(listener, worker);
+                Func<bool> priorityCapture = delegate { Interlocked.Increment(ref calls); return true; };
+                Action<Exception, bool> completed = delegate(Exception error, bool waitingForCapture)
+                {
+                    if (error is TimeoutException) { timeouts++; return; }
+                    failure = error;
+                    deferred = waitingForCapture;
+                    complete = true;
+                };
                 worker.RunAsync(delegate
                 {
                     Stopwatch stall = Stopwatch.StartNew();
@@ -362,19 +374,24 @@ namespace MD301Plus.Tests
                 {
                     Check(stalled.WaitOne(1500), "The hook worker is not ready to process recovery");
                     Stopwatch clock = Stopwatch.StartNew();
-                    worker.RunAsync(delegate { Interlocked.Increment(ref calls); }, delegate(Exception error)
-                    {
-                        failure = error;
-                        complete = true;
-                    }, delegate { timedOut = true; });
+                    listener.Rearm(completed, priorityCapture);
                     Check(!complete && clock.ElapsedMilliseconds < 1000, "Mouse rearm does not wait on a stalled hook worker");
-                    PumpUntil(delegate { return timedOut; }, "A stalled hook worker reports a bounded recovery timeout",
+                    PumpUntil(delegate { return timeouts == 1; }, "A stalled hook worker reports a bounded recovery timeout",
                         HookThread.StartupTimeoutMs + 2000);
-                    Check(Thread.VolatileRead(ref calls) == 0 && !complete, "The timeout does not report successful recovery");
+                    Exception retry = null;
+                    listener.Rearm(delegate(Exception error, bool waitingForCapture) { retry = error; }, priorityCapture);
+                    Check(Thread.VolatileRead(ref calls) == 0 && !complete && retry is TimeoutException,
+                        "A retry reports the pending timeout immediately without starting more work");
                 }
                 finally { release.Set(); }
                 PumpUntil(delegate { return complete; }, "Recovery reports completion after the blocked worker resumes");
-                Check(failure == null && Thread.VolatileRead(ref calls) == 1, "The delayed recovery runs exactly once");
+                Check(failure == null && deferred && timeouts == 1 && Thread.VolatileRead(ref calls) == 1,
+                    "The timed-out operation completes exactly once");
+                complete = false;
+                listener.Rearm(completed, priorityCapture);
+                PumpUntil(delegate { return complete; }, "Late completion clears the timeout and allows a new recovery request");
+                Check(failure == null && timeouts == 1 && Thread.VolatileRead(ref calls) == 2,
+                    "The next recovery is queued normally without a stale timeout");
             }
         }
 
