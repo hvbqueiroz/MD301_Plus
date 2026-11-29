@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Threading;
+using System.Xml;
 
 namespace MD301Plus
 {
@@ -331,6 +332,10 @@ namespace MD301Plus
                 }
             }
             catch (SerializationException ex)
+            {
+                throw new SettingsException("Invalid settings JSON. The original file has not been changed: " + path, ex);
+            }
+            catch (XmlException ex)
             {
                 throw new SettingsException("Invalid settings JSON. The original file has not been changed: " + path, ex);
             }

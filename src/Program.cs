@@ -93,6 +93,8 @@ namespace MD301Plus
         private RingAction pendingAction;
         private IntPtr pendingTarget;
         private bool disposed;
+        private bool exiting, exitRequested;
+        private bool pausedForSetup;
         internal TriggerBinding ActiveBinding { get { return registration == null ? null : registration.Binding; } }
         internal bool IsSettingsOpen { get { return editor != null && !editor.IsDisposed && editor.Visible; } }
         internal string TrayToolTip { get { return tray.Text; } }
@@ -114,9 +116,10 @@ namespace MD301Plus
             {
                 if (error != null) ReportActionError("Action failed", error);
             });
-            Win32Exception registrationError = null;
+            Exception registrationError = null;
             try { registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing, settings.HorizontalScroll); }
-            catch (Win32Exception ex) { registrationError = ex; }
+            catch (ExternalException ex) { registrationError = ex; }
+            catch (InvalidOperationException ex) { registrationError = ex; }
             icon = CreateIcon();
             ring = new RingForm { Icon = icon };
             ring.ActionChosen += ChooseAction;
@@ -131,15 +134,16 @@ namespace MD301Plus
             trayMenu.Items.Add(new ToolStripSeparator());
             trayMenu.Items.Add("Settings...", null, delegate { ShowSettings(); });
             trayMenu.Items.Add("Preview ring", null, delegate { ShowPreview(settings); });
-            resumeMenu = new ToolStripMenuItem("Resume saved ring") { Enabled = false };
+            resumeMenu = new ToolStripMenuItem("Resume saved ring") { Enabled = registrationError != null };
             resumeMenu.Click += delegate
             {
                 try { ResumeSavedTrigger(); }
-                catch (Win32Exception ex) { ReportActionError("Cannot resume trigger", ex); }
+                catch (ExternalException ex) { ReportActionError("Cannot resume trigger", ex); }
+                catch (InvalidOperationException ex) { ReportActionError("Cannot resume trigger", ex); }
             };
             trayMenu.Items.Add(resumeMenu);
             trayMenu.Items.Add(new ToolStripSeparator());
-            trayMenu.Items.Add("Exit", null, delegate { ExitThread(); });
+            trayMenu.Items.Add("Exit", null, delegate { RequestExit(); });
             tray = new NotifyIcon
             {
                 Icon = icon, Text = AppInfo.TrayText(registration == null ? "trigger unavailable" :
@@ -150,11 +154,28 @@ namespace MD301Plus
             settingsRequests = new SettingsRequestWindow(settingsRequestName, ShowSettings);
             lifetime = new LifetimeWindow(settingsRequestName + ".Lifetime", ExitThread);
             if (firstRun || openSettings || registrationError != null) ShowSettings();
-            if (registrationError != null) AppLog.ShowError(editor, "Trigger unavailable", registrationError);
+            if (registrationError != null)
+            {
+                editor.ShowTriggerUnavailable(registrationError);
+                ReportActionError("Trigger unavailable", registrationError);
+            }
             if (openPreview) ShowPreview(settings);
         }
 
         internal bool IsRingOpen { get { return ring.Visible; } }
+
+        private void RequestExit()
+        {
+            if (exiting || exitRequested) return;
+            exiting = true;
+            try
+            {
+                if (editor != null && !editor.IsDisposed && !editor.CloseForExit()) return;
+                exitRequested = true;
+                ExitThread();
+            }
+            finally { exiting = false; }
+        }
 
         internal void ToggleRing()
         {
@@ -247,7 +268,7 @@ namespace MD301Plus
             ring.CloseMenu();
             if (editor == null || editor.IsDisposed)
             {
-                editor = new SettingsForm(settings, ApplySettings, ShowPreview, PauseTriggerForSetup, ResumeSavedTrigger, resumeMenu.Enabled);
+                editor = new SettingsForm(settings, ApplySettings, ShowPreview, PauseTriggerForSetup, ResumeSavedTrigger, pausedForSetup);
                 editor.Icon = icon;
                 editor.SetBatteryReading(battery.Reading, logitechBattery.Reading);
                 editor.SelectDetectedMouse(detectedMouse);
@@ -293,6 +314,7 @@ namespace MD301Plus
             settings = next.Copy();
             ShowBattery();
             registration = candidate;
+            pausedForSetup = false;
             resumeMenu.Enabled = false;
             if (editor != null) editor.SetSetupPaused(false);
             tray.Text = AppInfo.TrayText(newTrigger.Description);
@@ -305,6 +327,7 @@ namespace MD301Plus
             ring.CloseMenu();
             if (registration != null) registration.Dispose();
             registration = null;
+            pausedForSetup = true;
             resumeMenu.Enabled = true;
             if (editor != null) editor.SetSetupPaused(true);
             tray.Text = AppInfo.TrayText("paused for button setup");
@@ -314,6 +337,7 @@ namespace MD301Plus
         {
             if (registration != null) return;
             registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing, settings.HorizontalScroll);
+            pausedForSetup = false;
             resumeMenu.Enabled = false;
             if (editor != null) editor.SetSetupPaused(false);
             tray.Text = AppInfo.TrayText(registration.Binding.Description);

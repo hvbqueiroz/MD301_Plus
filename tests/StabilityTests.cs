@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -140,6 +141,15 @@ namespace MD301Plus.Tests
             currentBytes = File.ReadAllText(store.FilePath);
             Throws<SettingsException>(delegate { store.Recover(invalid); }, "Recovery validates actions before changing any file");
             Check(File.ReadAllText(store.FilePath) == currentBytes, "Invalid recovery input leaves the current settings untouched");
+            byte[] invalidEncoding = new byte[4];
+            File.WriteAllBytes(store.FilePath, invalidEncoding);
+            File.WriteAllBytes(store.BackupPath, invalidEncoding);
+            Throws<SettingsException>(delegate { store.Load(); }, "An invalidly encoded primary file goes through recovery");
+            Throws<SettingsException>(delegate { store.LoadBackup(); }, "An invalidly encoded backup is rejected by recovery");
+            using (SettingsRecoveryForm recovery = new SettingsRecoveryForm(store, new SettingsException("Invalid encoding probe")))
+                Check(!recovery.Controls.Find("RestoreSettingsBackup", true)[0].Enabled &&
+                    File.ReadAllBytes(store.FilePath).SequenceEqual(invalidEncoding),
+                    "Recovery stays available and leaves the original bytes intact");
             Console.WriteLine("PASS: settings backup, explicit recovery, original preservation and disabled recovered triggers");
         }
 
@@ -703,6 +713,20 @@ namespace MD301Plus.Tests
                     delegate { return new List<string> { "denied" }; }, query);
             }, "The original battery error is reported when no collection works");
             Check(cached == null, "A failed cached collection is not retried forever");
+            BatteryQuery switchedConnection = delegate(string path, out int value)
+            {
+                if (path == "denied") throw new Win32Exception(5, "battery access probe");
+                value = path == "wired" ? 92 : MouseBattery.Unknown;
+                return path == "wired" ? BatteryRead.Ok : BatteryRead.Asleep;
+            };
+            cached = "dongle";
+            Check(MouseBatteryReader.ReadCollections(out percent, ref cached,
+                delegate { return new List<string> { "dongle", "wired" }; }, switchedConnection) == BatteryRead.Ok &&
+                cached == "wired" && percent == 92, "An asleep cached receiver does not hide an active wired mouse");
+            cached = "dongle";
+            Check(MouseBatteryReader.ReadCollections(out percent, ref cached,
+                delegate { return new List<string> { "dongle", "denied" }; }, switchedConnection) == BatteryRead.Asleep &&
+                cached == "dongle" && percent == MouseBattery.Unknown, "An asleep receiver is retained if an alternate fails");
             foreach (int error in new[] { 2, 3, 433, 1167 })
                 Check(MouseBatteryReader.ClassifyFailure(error, false) == BatteryRead.Missing,
                     "Disconnected devices clear the cached path: " + error);
