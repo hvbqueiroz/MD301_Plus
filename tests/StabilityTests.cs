@@ -389,6 +389,9 @@ namespace MD301Plus.Tests
                     "The timed-out operation completes exactly once");
                 complete = false;
                 listener.Rearm(completed, priorityCapture);
+                bool staleTimeout = false;
+                listener.Rearm(delegate { staleTimeout = true; }, priorityCapture);
+                Check(!staleTimeout, "A retry during the next recovery does not report the previous timeout");
                 PumpUntil(delegate { return complete; }, "Late completion clears the timeout and allows a new recovery request");
                 Check(failure == null && timeouts == 1 && Thread.VolatileRead(ref calls) == 2,
                     "The next recovery is queued normally without a stale timeout");
