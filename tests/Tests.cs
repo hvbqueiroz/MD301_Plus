@@ -160,6 +160,7 @@ namespace MD301Plus.Tests
                 TestNativeMediaDelivery();
                 TestRingDragDrop();
                 TestEditorAndRendering();
+                TestG305Setup(directory);
                 TestActionDialogRendering();
                 TestNativeWindows();
                 TestShellLauncher(directory);
@@ -396,6 +397,15 @@ namespace MD301Plus.Tests
             Check(dpi.Copy().Button == "dpi", "Copy retains the physical DPI-button choice");
             store.Save(dpi);
             Check(store.Load().Button == "dpi" && store.Load().Trigger == "F8", "Persist explicit DPI assignment metadata");
+            RingSettings g305 = dpi.Copy();
+            g305.MouseModel = RingSettings.G305X;
+            store.Save(g305);
+            Check(store.Load().MouseModel == RingSettings.G305X && store.Load().Copy().Button == "dpi" &&
+                store.Load().Trigger == "F8", "G305 selection and DPI mapping survive copy and persistence");
+            RingSettings invalidModel = g305.Copy();
+            invalidModel.MouseModel = "other";
+            Throws<SettingsException>(invalidModel.Validate, "Unknown mouse models are not silently treated as MD301");
+            store.Save(dpi);
             RingSettings invalidDpi = dpi.Copy();
             invalidDpi.Trigger = "Ctrl+Alt+F8";
             Throws<SettingsException>(invalidDpi.Validate, "DPI setup uses one firmware-side function key");
@@ -1314,6 +1324,213 @@ namespace MD301Plus.Tests
             Console.WriteLine("PASS: native hotkeys, conflicts, cleanup, non-activating overlay, selection and cancellation");
         }
 
+        private static void TestG305Setup(string directory)
+        {
+            RingSettings original = RingSettings.CreateDefault();
+            original.Trigger = "F8";
+            original.Button = "dpi";
+            BatteryReading md301 = new BatteryReading(78, BatteryRead.Ok, DateTime.UtcNow, delegate { return DateTime.UtcNow; });
+            BatteryReading g305 = new BatteryReading(61, BatteryRead.Ok, DateTime.UtcNow, delegate { return DateTime.UtcNow; });
+            Check(BatteryReading.ForMouse(null, md301, g305) == md301 &&
+                BatteryReading.ForMouse(RingSettings.G305X, md301, g305) == g305,
+                "Each model uses only its own battery source");
+            BatteryReading missing = new BatteryReading(MouseBattery.Unknown, BatteryRead.Missing, null, delegate { return DateTime.UtcNow; });
+            Check(RingApplication.DetectMouse(RingSettings.MD301, missing, g305) == RingSettings.G305X &&
+                RingApplication.DetectMouse(RingSettings.G305X, md301, g305) == RingSettings.MD301,
+                "Automatic selection switches to the G305 and back when the MD301 reconnects");
+            BatteryReading asleep = new BatteryReading(MouseBattery.Unknown, BatteryRead.Asleep, null, delegate { return DateTime.UtcNow; });
+            Check(RingApplication.DetectMouse(RingSettings.G305X, missing, asleep) == RingSettings.G305X &&
+                RingApplication.DetectMouse(RingSettings.G305X, asleep, g305) == RingSettings.MD301,
+                "Automatic selection retains the last model when uncertain and recognizes an asleep MD301");
+            Check(LogitechBatteryReader.IsG305Name("G305 X SUPERLIGHT") &&
+                !LogitechBatteryReader.IsG305Name("G305") && !LogitechBatteryReader.IsG305Name(null),
+                "Only the identified G305 X SUPERLIGHT can supply a G305 battery");
+            Check(LogitechBatteryReader.ReceiverProduct(@"\\?\hid#vid_046d&pid_c53f#") == 0xC53F &&
+                LogitechBatteryReader.ReceiverProduct(@"\\?\hid#vid_046d&pid_c547#") == 0xC547 &&
+                LogitechBatteryReader.ReceiverProduct(@"\\?\hid#vid_046d&pid_c548#") == 0,
+                "Both known G305 receiver IDs are eligible without admitting unrelated products");
+            int receiverPercent;
+            LogitechReceiverQuery receiverQuery = delegate(string path, out int value, out bool identified)
+            {
+                value = MouseBattery.Unknown;
+                identified = path == "g305" || path == "second-g305";
+                if (path == "denied") throw new Win32Exception(5);
+                if (path == "unknown") return BatteryRead.Asleep;
+                if (!identified) return BatteryRead.Missing;
+                value = path == "g305" ? 61 : 75;
+                return BatteryRead.Ok;
+            };
+            Check(LogitechBatteryReader.ReadReceivers(new[] { "other", "g305" }, receiverQuery, out receiverPercent) == BatteryRead.Ok &&
+                receiverPercent == 61, "An unrelated receiver does not hide the identified G305");
+            Check(LogitechBatteryReader.ReadReceivers(new[] { "g305", "unknown" }, receiverQuery, out receiverPercent) == BatteryRead.Asleep &&
+                receiverPercent == MouseBattery.Unknown, "An unresponsive receiver cannot cause a different G305 battery to be attributed");
+            Throws<IOException>(delegate
+            {
+                LogitechBatteryReader.ReadReceivers(new[] { "g305", "second-g305" }, receiverQuery, out receiverPercent);
+            }, "Two identified G305 mice are not conflated");
+            Throws<Win32Exception>(delegate
+            {
+                LogitechBatteryReader.ReadReceivers(new[] { "g305", "denied" }, receiverQuery, out receiverPercent);
+            }, "A failed receiver is not silently treated as a different mouse");
+            byte[] request = LogitechBatteryReader.Request(8, 1, 0, 0);
+            byte[] response = (byte[])request.Clone();
+            response[4] = 61;
+            response[5] = 4;
+            response[6] = 0;
+            byte[] capabilities = new byte[20];
+            capabilities[5] = 2;
+            Check(LogitechBatteryReader.Matches(response, request) &&
+                LogitechBatteryReader.ParsePercent(capabilities, response) == 61,
+                "G305 unified battery percentage is decoded when supported");
+            response[1] = 2;
+            Check(!LogitechBatteryReader.Matches(response, request), "Other receiver slots cannot satisfy the query");
+            response[1] = 1;
+            response[3] ^= 0x10;
+            Check(!LogitechBatteryReader.Matches(response, request), "Unrelated HID++ functions cannot satisfy the query");
+            response[3] = request[3];
+            response[0] = 0x10;
+            Check(!LogitechBatteryReader.Matches(response, request), "Different HID report IDs are ignored");
+            byte[] receiverError = new byte[20] { 0x10, 1, 0x8F, request[2], request[3], 8, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+            Check(LogitechBatteryReader.Matches(receiverError, request) &&
+                LogitechBatteryReader.ClassifyReply(receiverError) == BatteryRead.Asleep,
+                "A matching short receiver error for an unavailable device is not a battery failure");
+            receiverError[4] ^= 1;
+            Check(!LogitechBatteryReader.Matches(receiverError, request), "Receiver errors for another client are ignored");
+            receiverError[4] = request[3];
+            receiverError[0] = 0x11;
+            receiverError[2] = 0xFF;
+            Check(LogitechBatteryReader.Matches(receiverError, request) &&
+                LogitechBatteryReader.ClassifyReply(receiverError) == BatteryRead.Asleep,
+                "A matching long busy reply is not a battery failure");
+            receiverError[5] = 4;
+            Throws<IOException>(delegate { LogitechBatteryReader.ClassifyReply(receiverError); },
+                "HID++ hardware errors remain visible");
+            response[0] = 0x11;
+            capabilities[5] = 0;
+            Check(LogitechBatteryReader.ParsePercent(capabilities, response) == MouseBattery.Unknown,
+                "A coarse-only battery cannot be presented as a percentage");
+            capabilities[5] = 2;
+            response[4] = 101;
+            Check(LogitechBatteryReader.ParsePercent(capabilities, response) == MouseBattery.Unknown,
+                "Invalid G305 percentages are rejected");
+            response[4] = 61;
+            response[6] = 5;
+            Check(LogitechBatteryReader.ParsePercent(capabilities, response) == MouseBattery.Unknown,
+                "G305 battery error states are rejected");
+            BatteryRead sourceState = BatteryRead.Ok;
+            using (MouseBattery monitor = new MouseBattery(delegate(out int value)
+            {
+                value = sourceState == BatteryRead.Ok ? 61 : MouseBattery.Unknown;
+                return sourceState;
+            }, false, retainStale: false, device: "G305 X SUPERLIGHT"))
+            {
+                monitor.Poll();
+                sourceState = BatteryRead.Asleep;
+                monitor.Poll();
+                Check(monitor.Percent == MouseBattery.Unknown && monitor.Reading.State == BatteryRead.Asleep,
+                    "A disconnected or sleeping G305 never retains a potentially different mouse's reading");
+            }
+            using (BackgroundSettingsPreview detection = new BackgroundSettingsPreview(original))
+            {
+                detection.SetBatteryReading(md301, g305);
+                Check(detection.SelectDetectedMouse(RingSettings.G305X) && detection.RingEditor.MouseModel == RingSettings.G305X &&
+                    detection.ReadSettings().MouseModel == null,
+                    "An unmodified settings editor reflects the detected mouse");
+                Check(detection.SelectDetectedMouse(RingSettings.MD301) && detection.ReadSettings().MouseModel == null &&
+                    detection.SelectDetectedMouse(RingSettings.G305X),
+                    "Automatic mouse changes remain automatic instead of being silently saved");
+                ComboBox detectionModels = (ComboBox)detection.Controls.Find("MouseModel", true)[0];
+                detectionModels.SelectedIndex = 0;
+                Check(detection.SelectDetectedMouse(RingSettings.G305X) && detection.RingEditor.MouseModel != RingSettings.G305X,
+                    "Automatic detection does not overwrite an explicit model selection");
+                Check(detection.ReadSettings().MouseModel == RingSettings.MD301,
+                    "An explicit MD301 selection remains distinguishable from legacy automatic detection");
+                detectionModels.SelectedIndex = 2;
+                Check(detection.ReadSettings().MouseModel == null && detection.RingEditor.MouseModel == RingSettings.G305X,
+                    "An explicitly selected model can be changed back to automatic");
+                TextBox detectedKey = (TextBox)detection.Controls.Find("DpiKey", true)[0];
+                detectedKey.Text = "F12";
+                string validationMessage = null;
+                try { detection.ReadSettings(); }
+                catch (SettingsException error) { validationMessage = error.Message; }
+                Check(validationMessage != null && validationMessage.Contains("G HUB"),
+                    "Automatic G305 selection uses G HUB in DPI validation errors");
+            }
+            RingSettings saved = null;
+            int pauses = 0, resumes = 0, launches = 0;
+            using (BackgroundSettingsPreview form = new BackgroundSettingsPreview(original,
+                resume: delegate { resumes++; }, save: delegate(RingSettings next) { saved = next.Copy(); },
+                pause: delegate { pauses++; }, openLink: delegate { launches++; }))
+            {
+                form.ShowInTaskbar = false;
+                form.Show();
+                Application.DoEvents();
+                form.SetBatteryReading(md301, g305);
+                ComboBox models = (ComboBox)form.Controls.Find("MouseModel", true)[0];
+                Check(models.SelectedIndex == 2 && form.RingEditor.BatteryStatus.Percent == 78,
+                    "Legacy settings select automatic detection and retain the MD301 battery until detection");
+                models.SelectedIndex = 1;
+                Application.DoEvents();
+                Check(form.ReadSettings().MouseModel == RingSettings.G305X && original.MouseModel == null,
+                    "Selecting the G305 changes only the unsaved draft");
+                Check(!form.Controls.Find("MouseButtonGuide", true)[0].Visible &&
+                    form.Controls.Find("MouseModelGuide", true)[0].Visible,
+                    "The ASUS illustration is not presented as the Logitech mouse");
+                PictureBox illustration = (PictureBox)form.Controls.Find("G305XIllustration", true)[0];
+                Check(illustration.Visible && illustration.Image != null && illustration.SizeMode == PictureBoxSizeMode.Zoom &&
+                    illustration.AccessibleName.Contains("G305") && illustration.AccessibleDescription.Contains("DPI button"),
+                    "The G305 guide shows its illustration with an accessible description");
+                Check(((Bitmap)illustration.Image).GetPixel(0, 0).A == 0,
+                    "The G305 illustration has a transparent background");
+                Check(form.RingEditor.BatteryStatus == g305 && form.RingEditor.MouseModel == RingSettings.G305X,
+                    "Selecting the G305 displays its own battery and model label");
+                Label instructions = (Label)form.Controls.Find("ButtonInstructions", true)[0];
+                Check(instructions.Text.Contains("G HUB") && instructions.Text.Contains("F8") &&
+                    instructions.Text.Contains("globally") && instructions.Text.Contains("replaces DPI"),
+                    "G305 setup describes the mapping and its global side effects");
+                Button setup = (Button)form.Controls.Find("OpenGearLink", true)[0];
+                FlowLayoutPanel assignment = (FlowLayoutPanel)form.Controls.Find("ButtonAssignment", true)[0];
+                float scale = form.CurrentAutoScaleDimensions.Width / 96f;
+                form.Size = new Size((int)(1040 * scale), (int)(720 * scale));
+                Application.DoEvents();
+                assignment.ScrollControlIntoView(setup);
+                Application.DoEvents();
+                Check(assignment.ClientRectangle.Contains(setup.Bounds) && !assignment.HorizontalScroll.Visible,
+                    "Compact G305 setup remains reachable without horizontal scrolling: panel=" +
+                    assignment.ClientRectangle + ", setup=" + setup.Bounds + ", horizontal=" + assignment.HorizontalScroll.Visible);
+                Check(models.Parent.ClientRectangle.Contains(models.Bounds),
+                    "The mouse model selector remains visible at compact window size");
+                Check(TextRenderer.MeasureText(models.Text, models.Font).Width + SystemInformation.VerticalScrollBarWidth <= models.ClientSize.Width,
+                    "The selected G305 model name is not clipped");
+                setup.PerformClick();
+                Check(pauses == 1 && form.IsSetupPaused && launches == 0,
+                    "G HUB setup pauses the saved trigger without opening an unrelated ASUS website");
+                ((Button)form.AcceptButton).PerformClick();
+                Check(saved != null && saved.MouseModel == RingSettings.G305X && saved.Button == "dpi" &&
+                    saved.Trigger == "F8" && !form.IsSetupPaused,
+                    "Saving retains the G305 DPI selection and resumes setup");
+                models.SelectedIndex = 0;
+                Check(form.RingEditor.BatteryStatus == md301 && !illustration.Visible,
+                    "Switching back restores the MD301 battery reading and hides the G305 illustration");
+                form.Hide();
+            }
+            Check(resumes == 0, "Saving setup does not separately resume an obsolete binding");
+            SettingsStore store = new SettingsStore(Path.Combine(directory, "g305.json"));
+            store.Save(saved);
+            using (BackgroundSettingsPreview reopened = new BackgroundSettingsPreview(store.Load()))
+            {
+                reopened.ShowInTaskbar = false;
+                reopened.Show();
+                Application.DoEvents();
+                Check(((ComboBox)reopened.Controls.Find("MouseModel", true)[0]).SelectedIndex == 1 &&
+                    reopened.ReadSettings().Trigger == "F8" && reopened.ReadSettings().Button == "dpi",
+                    "Reopening settings restores the G305 and its DPI trigger");
+                reopened.Hide();
+            }
+            Console.WriteLine("PASS: G305 X setup, saved selection, pause workflow and battery isolation");
+        }
+
         private static void TestApplicationSettings(string directory)
         {
             SettingsStore store = new SettingsStore(Path.Combine(directory, "application.json"));
@@ -1348,7 +1565,7 @@ namespace MD301Plus.Tests
                 Throws<Win32Exception>(delegate { probe.Register(oldTrigger); }, "Tray application owns its configured trigger");
                 application.PauseTriggerForSetup();
                 Check(application.ActiveBinding == null, "Pause the trigger while recording the DPI key in Gear Link");
-                Check(application.TrayToolTip == AppInfo.TrayText("paused for Gear Link setup"), "The paused tray tooltip keeps the version");
+                Check(application.TrayToolTip == AppInfo.TrayText("paused for button setup"), "The paused tray tooltip keeps the version");
                 int pausedId = probe.Register(oldTrigger);
                 probe.Unregister(pausedId);
                 application.ResumeSavedTrigger();

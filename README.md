@@ -1,7 +1,7 @@
 # MD301 Plus
 
-Press a button on your ASUS ProArt MD301 mouse, and a ring of shortcuts opens at
-the pointer. Click one to run it.
+Press a mouse button, and a ring of shortcuts opens at the pointer. Click one to
+run it. Setup guidance is included for the ASUS ProArt MD301 and Logitech G305 X SUPERLIGHT.
 
 Free to use. No ads, subscriptions, or in-app purchases.
 
@@ -42,11 +42,12 @@ Windows may warn about them:
 Now press that mouse button. The ring opens at the pointer. Click a shortcut, or
 press **Esc** to close the ring.
 
-The outer circle of the ring shows your mouse's battery level. It fills
+The outer circle of the ring shows the selected mouse's battery level. It fills
 clockwise from the top, and turns amber at 20% and red at 10%. If the level
 can't be read, for example when the mouse isn't connected through its ASUS USB
-receiver, the ring shows **--**.
-An asterisk and muted gauge mark a last-known reading, for example `64%*`.
+receiver, the ring shows **--**. The G305 X reading requires a supported
+LIGHTSPEED receiver and an identified G305 X SUPERLIGHT.
+For the MD301, an asterisk and muted gauge mark a last-known reading, for example `64%*`.
 Point to the battery gauge for its status and last successful update time.
 
 If settings become unreadable, a recovery window offers the previous saved
@@ -71,7 +72,8 @@ point to the MD301 Plus icon in the notification area. Copies from the Store als
 say **(Microsoft Store)**.
 
 To use the small DPI button below the scroll wheel instead, follow the
-[one-time ASUS Gear Link setup](docs/GUIDE.md#assign-the-below-scroll-dpi-button).
+[ASUS Gear Link setup](docs/GUIDE.md#assign-the-below-scroll-dpi-button) or the
+[G305 X G HUB setup](docs/GUIDE.md#logitech-g305-x-superlight).
 
 ## Uninstall
 
@@ -89,4 +91,4 @@ notification-area icon and choose **Exit**. Closing Settings alone leaves it run
 - [Report a problem](https://github.com/HugoMSFT/MD301_Plus/issues)
 - [Privacy](docs/PRIVACY.md): your settings and logs stay on your PC.
 
-MD301 Plus is an independent project. It isn't made by or affiliated with ASUS.
+MD301 Plus is an independent project. It isn't made by or affiliated with ASUS or Logitech.

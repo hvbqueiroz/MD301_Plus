@@ -127,6 +127,12 @@ namespace MD301Plus
         [DataMember(Name = "button", EmitDefaultValue = false, Order = 3)]
         public string Button { get; set; }
 
+        [DataMember(Name = "mouseModel", EmitDefaultValue = false, Order = 4)]
+        public string MouseModel { get; set; }
+
+        internal const string G305X = "g305-x-superlight";
+        internal const string MD301 = "md301";
+
         public static RingSettings CreateDefault()
         {
             return new RingSettings
@@ -189,7 +195,7 @@ namespace MD301Plus
         {
             RingSettings result = new RingSettings
             {
-                Version = Version, Trigger = Trigger, Button = Button, Actions = new List<RingAction>()
+                Version = Version, Trigger = Trigger, Button = Button, MouseModel = MouseModel, Actions = new List<RingAction>()
             };
             foreach (RingAction action in Actions)
                 result.Actions.Add(action.Copy());
@@ -200,6 +206,8 @@ namespace MD301Plus
         {
             if (Version != 1)
                 throw new SettingsException("Unsupported settings version. Expected version 1.");
+            if (MouseModel != null && MouseModel != G305X && MouseModel != MD301)
+                throw new SettingsException("Unsupported mouse model.");
             TriggerBinding trigger = TriggerBinding.Parse(Trigger);
             if (Button != null && Button != "dpi" && Button != "keyboard")
                 throw new SettingsException("Unsupported button assignment.");
@@ -207,7 +215,8 @@ namespace MD301Plus
                 throw new SettingsException("The selected top/keyboard button needs a keyboard mapping.");
             if (Button == "dpi" && (trigger.Keyboard.Modifiers != 0 ||
                 trigger.Keyboard.Key < 0x70 || trigger.Keyboard.Key > 0x7A))
-                throw new SettingsException("Map the DPI button to one function key, F1-F11, in Gear Link.");
+                throw new SettingsException("Map the DPI button to one function key, F1-F11, in " +
+                    (MouseModel == G305X ? "Logitech G HUB." : "Gear Link."));
             if (Actions == null || Actions.Count != 8)
                 throw new SettingsException("The ring must contain exactly eight actions.");
             for (int i = 0; i < Actions.Count; i++)

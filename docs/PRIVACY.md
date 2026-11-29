@@ -26,7 +26,8 @@ The app listens for the trigger you assign and for input needed to operate or
 dismiss the ring. It does not record a history of what you type or which apps
 you use.
 
-To show the battery gauge, the app asks a connected MD301 for its battery level.
+To show the battery gauge, the app asks a connected MD301 or identified G305 X
+SUPERLIGHT for its battery level using read-only device queries.
 The level and its last successful update time are shown in the ring and its
 status tooltip only; they are not saved or sent anywhere.
 

@@ -2,12 +2,12 @@
 
 New here? The [README](../README.md) has the download link and a quick start.
 
-A lightweight **Windows action ring for the ASUS ProArt Mouse MD301**. Tap one
+A lightweight **Windows action ring for the ASUS ProArt Mouse MD301 and other mice**. Tap one
 mapped mouse button, then click one of eight shortcuts around the pointer.
 An original dark-and-brass interface takes inspiration from the interaction
 pattern of Logitech Actions Ring, without using Logitech software or assets.
-Assign Back, Forward, or middle-click directly, or use Gear Link for another
-button. The editor is centered on the ring: drag actions onto its eight circles,
+Assign Back, Forward, or middle-click directly, or use the mouse manufacturer's
+software to map another button to a key. The editor is centered on the ring: drag actions onto its eight circles,
 swap positions by dragging, and choose the triggering button on a mouse guide.
 Native Windows shortcuts and media keys are supported.
 Every shortcut palette also includes **MD301 Plus settings**. Drag it onto a
@@ -227,6 +227,41 @@ Keyboard alternatives: arrow keys select a ring position, Ctrl+arrow swaps it
 with its neighbor, and Enter edits it. In the palette, Enter or double-click
 assigns an action to the selected position. Ring positions, the edit hub, the
 mouse guide, and palette actions expose named accessible actions as well.
+
+## Logitech G305 X SUPERLIGHT
+
+Select **Logitech G305 X SUPERLIGHT** at the top of Settings and choose
+**DPI switch**. The Settings guide illustrates the white G305 X and identifies its
+DPI button. Choose **Automatic** to use a detected G305 X when no compatible
+MD301 is connected and switch back when the MD301 returns. Legacy settings
+without a model also use Automatic. Explicit model selections are preserved.
+The app does not program the mouse; existing ring actions remain unchanged.
+
+1. Connect the mouse using its LIGHTSPEED receiver and open Logitech G HUB.
+2. Choose a free function key from F1 through F11 in **Mapped key** (F8 is the
+   default). Click **Pause for G HUB setup** so the saved trigger will not
+   interfere with configuration.
+3. In G HUB, select the G305 X SUPERLIGHT and the profile you use. Under
+   **Assignments > Keys**, drag that same key onto the DPI button behind the
+   scroll wheel. See [Logitech's assignment instructions](https://support.logi.com/hc/en-ch/articles/360023204494-G-HUB-Assign-keyboard-key-commands-and-reset-or-disable-buttons).
+4. Return to MD301 Plus and click **Save changes**. Close Settings and press
+   the mapped button to open the ring. If it does not work, verify the active
+   G HUB profile and test whether the same key opens the ring from the keyboard.
+
+This replaces DPI cycling on the mapped button. The key is a global Windows
+hotkey, so it is also reserved on your keyboard; choose another if it conflicts.
+If you change G HUB profiles, ensure the active profile has the mapping. Whether
+the mapping works without G HUB running depends on the device and profile and
+should be tested. Back, Forward, and wheel-click can instead be assigned directly,
+but their normal action is consumed on all connected mice.
+
+The battery gauge checks slot 1 of compatible C547 and C53F LIGHTSPEED receivers
+and reads only a device identified as G305 X SUPERLIGHT. C547 has been tested; C53F is
+listed by Logitech but has not been tested with the app. When multiple receivers
+are connected, an unresponsive receiver or more than one identified G305 leaves
+the gauge unavailable rather than guessing which mouse's battery to show.
+No mouse firmware or G HUB settings are changed by MD301 Plus. Closing Settings
+while setup is paused resumes the last saved ring.
 
 ## Assign the below-scroll DPI button
 
@@ -475,22 +510,24 @@ requirements still apply, such as enabling clipboard history.
   supports the assigned command.
 - A selected action is canceled after two seconds if keyboard modifiers or the
   trigger button remain held. Release them and try again.
-- The circle around the ring is the MD301 battery gauge. It fills clockwise from
+- The circle around the ring is the selected mouse's battery gauge. It fills clockwise from
   12 o'clock and is green above 20%, amber from 11-20%, and red at 10% or lower.
   MD301 Plus reads the level when the ring, Preview, or Settings opens, and
-  every five minutes while it runs. It sends only the read-only ASUS battery
-  query (`0x12 0x07`) to the MD301's vendor HID interface (tested with the ASUS
+  every five minutes while it runs. For the MD301 it sends only the read-only
+  ASUS battery query (`0x12 0x07`) to its vendor HID interface (tested with the ASUS
   USB receiver); it never sends commands that change mouse settings.
-  A sleeping or unresponsive mouse keeps only its last-known reading, shown
-  with an asterisk and a muted gauge. A reading is also marked stale after ten
+  A sleeping or unresponsive MD301 keeps only its last-known reading, shown
+  with an asterisk and a muted gauge. G305 readings are cleared instead, to
+  avoid displaying a different mouse's battery after a receiver change.
+  A reading is also marked stale after ten
   minutes without a successful update. Hover over the gauge, in either the
   editor or the live ring, for the status and last successful update time.
   Read errors are reported separately from an absent compatible receiver.
   If no MD301 connection is found, for example
   with the receiver unplugged, the gauge is empty and shows **--**.
-  Other mice can use the shortcut ring, but this battery reader supports only
-  the MD301's compatible ASUS USB connection; it does not guess another
-  device's battery level.
+  The G305 reader uses read-only HID++ device-name and battery queries on
+  compatible C547 and C53F receivers. Other mice can use the shortcut ring, but
+  their battery levels are not guessed.
 
 ## Development
 

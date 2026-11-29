@@ -29,6 +29,8 @@ namespace MD301Plus
         private readonly Label pausedNotice;
         private readonly Label selection;
         private readonly MouseButtonGuide guide;
+        private readonly ComboBox mouseModel;
+        private readonly Panel modelGuide;
         private readonly RingEditorControl ring;
         private readonly ActionPalette palette;
         private readonly RadioButton[] categories;
@@ -41,6 +43,9 @@ namespace MD301Plus
         private bool initializing = true;
         private bool pausedForLaunch;
         private string savedTrigger;
+        private BatteryReading md301Battery;
+        private BatteryReading g305Battery;
+        private string detectedMouse = RingSettings.MD301;
         internal bool IsCapturingButton { get; private set; }
         internal bool IsSetupPaused { get; private set; }
         internal bool IsDragging { get { return drag.IsActive; } }
@@ -107,6 +112,16 @@ namespace MD301Plus
                 Name = "AppVersion", Text = AppInfo.DisplayVersion, AutoSize = true,
                 Anchor = AnchorStyles.Top | AnchorStyles.Right, ForeColor = Theme.Muted
             }, 1, 1);
+            mouseModel = new ComboBox
+            {
+                Name = "MouseModel", Width = 260, DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = Theme.Surface, ForeColor = Theme.Text, AccessibleName = "Mouse model",
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            mouseModel.Items.AddRange(new[] { "ASUS ProArt MD301", "Logitech G305 X SUPERLIGHT", "Automatic" });
+            mouseModel.SelectedIndex = settings.MouseModel == RingSettings.G305X ? 1 :
+                settings.MouseModel == RingSettings.MD301 ? 0 : 2;
+            header.Controls.Add(mouseModel, 1, 0);
             root.Controls.Add(header, 0, 0);
 
             TableLayoutPanel body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1 };
@@ -122,8 +137,33 @@ namespace MD301Plus
             };
             body.Controls.Add(assignment, 0, 0);
             assignment.Controls.Add(Heading("1  Choose your button", 228));
-            guide = new MouseButtonGuide { Size = new Size(228, 200), Margin = new Padding(3, 0, 3, 6) };
-            assignment.Controls.Add(guide);
+            Panel guidePanel = new Panel { Size = new Size(228, 200), Margin = new Padding(3, 0, 3, 6) };
+            guide = new MouseButtonGuide { Dock = DockStyle.Fill };
+            guidePanel.Controls.Add(guide);
+            modelGuide = new Panel
+            {
+                Name = "MouseModelGuide", Dock = DockStyle.Fill, Visible = false
+            };
+            PictureBox g305Illustration = new PictureBox
+            {
+                Name = "G305XIllustration", Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom,
+                AccessibleName = "White Logitech G305 X SUPERLIGHT",
+                AccessibleDescription = "The DPI button is behind the scroll wheel."
+            };
+            using (Stream stream = typeof(SettingsForm).Assembly.GetManifestResourceStream("MD301Plus.G305XWhite"))
+            {
+                if (stream == null) throw new InvalidOperationException("The G305 X mouse illustration is missing.");
+                using (Image image = Image.FromStream(stream)) g305Illustration.Image = new Bitmap(image);
+            }
+            g305Illustration.Disposed += delegate { g305Illustration.Image.Dispose(); };
+            modelGuide.Controls.Add(g305Illustration);
+            modelGuide.Controls.Add(new Label
+            {
+                Dock = DockStyle.Bottom, Height = 45, ForeColor = Theme.Muted,
+                Text = "G305 X SUPERLIGHT\r\nDPI button: behind the scroll wheel."
+            });
+            guidePanel.Controls.Add(modelGuide);
+            assignment.Controls.Add(guidePanel);
             FlowLayoutPanel buttonPicker = new FlowLayoutPanel { Name = "TriggerSource", Width = 228, Height = 148 };
             sourceChoices = new RadioButton[6];
             string[] buttonLabels =
@@ -163,7 +203,7 @@ namespace MD301Plus
             keyboard = new TextBox
             {
                 Name = "Trigger", BackColor = Theme.Surface, ForeColor = Theme.Text,
-                BorderStyle = BorderStyle.FixedSingle, Text = "F8", AccessibleName = "Gear Link keyboard mapping"
+                BorderStyle = BorderStyle.FixedSingle, Text = "F8", AccessibleName = "Keyboard mapping"
             };
             dpiField = new RoundedField(dpiKey) { Width = 88, Height = 40, Margin = new Padding(0, 0, 0, 0) };
             keyboardField = new RoundedField(keyboard) { Width = 132, Height = 40, Margin = new Padding(0, 0, 0, 0) };
@@ -311,8 +351,18 @@ namespace MD301Plus
                 binding.MouseButton == MouseButtonTrigger.Forward ? EditorButton.Forward : EditorButton.Middle;
             selectedButton = initial;
             sourceChoices[(int)initial].Checked = true;
-            dpiKey.TextChanged += delegate { UpdateAssignment(); MarkDirty("Gear Link key changed. Update the mouse mapping, then save."); };
+            dpiKey.TextChanged += delegate
+            {
+                UpdateAssignment();
+                MarkDirty("Mapped key changed. Update the mouse mapping, then save.");
+            };
             keyboard.TextChanged += delegate { MarkDirty("Keyboard mapping changed. Save to apply it."); };
+            mouseModel.SelectedIndexChanged += delegate
+            {
+                UpdateAssignment();
+                SetBatteryReading(md301Battery, g305Battery);
+                MarkDirty("Mouse model changed. Save to apply it.");
+            };
             guide.ButtonChosen += ChooseButton;
             ring.Changed += delegate { MarkDirty("Ring updated. Save changes to apply your layout."); };
             ring.SelectionChanged += UpdateSelection;
@@ -431,6 +481,29 @@ namespace MD301Plus
         }
 
         private EditorButton CurrentButton { get { return selectedButton; } }
+        private bool IsG305X
+        {
+            get { return mouseModel.SelectedIndex == 1 || (mouseModel.SelectedIndex == 2 && detectedMouse == RingSettings.G305X); }
+        }
+
+        internal void SetBatteryReading(BatteryReading reading, BatteryReading logitech)
+        {
+            md301Battery = reading;
+            g305Battery = logitech;
+            ring.BatteryStatus = BatteryReading.ForMouse(IsG305X ? RingSettings.G305X : null, reading, logitech);
+        }
+
+        internal bool SelectDetectedMouse(string model)
+        {
+            if (mouseModel.SelectedIndex == 2 && (IsCapturingButton || IsDragging || HasModalEditor)) return false;
+            if (detectedMouse == model) return true;
+            detectedMouse = model;
+            if (mouseModel.SelectedIndex != 2) return true;
+            UpdateAssignment();
+            SetBatteryReading(md301Battery, g305Battery);
+            status.Text = model == RingSettings.G305X ? "Detected G305 X SUPERLIGHT." : "Detected ASUS ProArt MD301.";
+            return true;
+        }
 
         internal void ChooseButton(EditorButton button)
         {
@@ -449,6 +522,9 @@ namespace MD301Plus
         private void UpdateAssignment()
         {
             EditorButton button = CurrentButton;
+            guide.Visible = !IsG305X;
+            modelGuide.Visible = IsG305X;
+            ring.MouseModel = IsG305X ? RingSettings.G305X : null;
             guide.SelectedButton = button;
             keyRow.Visible = button == EditorButton.Dpi || button == EditorButton.Keyboard;
             dpiKey.Visible = button == EditorButton.Dpi;
@@ -456,19 +532,28 @@ namespace MD301Plus
             dpiField.Visible = button == EditorButton.Dpi;
             keyboardField.Visible = button == EditorButton.Keyboard;
             setup.Visible = button == EditorButton.Dpi || button == EditorButton.Keyboard;
+            setup.Text = IsG305X ? "Pause for G HUB setup" : "Open Gear Link...";
             capture.Visible = button != EditorButton.Dpi && button != EditorButton.Keyboard;
             if (button == EditorButton.Dpi)
             {
-                instructions.Text = "DPI switch - below the wheel.\r\n\r\nIn Gear Link: DPI > Keyboard > " +
-                    dpiKey.Text.Trim() + ".\r\nConnect by USB / receiver.\r\nThen return here and save.";
+                instructions.Text = IsG305X
+                    ? "Pause the ring, then in G HUB select G305 X > Assignments > Keys. Drag " +
+                        dpiKey.Text.Trim() + " onto the DPI button. Return here and save.\r\n" +
+                        "This replaces DPI cycling and reserves the key globally."
+                    : "DPI switch - below the wheel.\r\n\r\nIn Gear Link: DPI > Keyboard > " +
+                        dpiKey.Text.Trim() + ".\r\nConnect by USB / receiver.\r\nThen return here and save.";
             }
             else if (button == EditorButton.Keyboard)
             {
-                instructions.Text = "Map the desired button to this key in Gear Link, then save here.\r\nA single function key needs no ASUS companion; combinations may need one.";
+                instructions.Text = IsG305X
+                    ? "Map a button to this key in G HUB, then save here. The key is reserved globally."
+                    : "Map the desired button to this key in Gear Link, then save here.\r\nA single function key needs no ASUS companion; combinations may need one.";
             }
             else if (button == EditorButton.Unassigned)
             {
-                instructions.Text = "Choose a button above, or click it on the mouse guide.\r\nNothing is intercepted until you save an assignment.";
+                instructions.Text = IsG305X
+                    ? "Choose a button above. Nothing is intercepted until you save an assignment."
+                    : "Choose a button above, or click it on the mouse guide.\r\nNothing is intercepted until you save an assignment.";
             }
             else
             {
@@ -546,7 +631,11 @@ namespace MD301Plus
 
         internal RingSettings ReadSettings()
         {
-            RingSettings result = new RingSettings { Version = 1, Actions = ring.CopyActions() };
+            RingSettings result = new RingSettings
+            {
+                Version = 1, Actions = ring.CopyActions(),
+                MouseModel = mouseModel.SelectedIndex == 2 ? null : IsG305X ? RingSettings.G305X : RingSettings.MD301
+            };
             switch (CurrentButton)
             {
                 case EditorButton.Unassigned: result.Trigger = "None"; break;
@@ -557,7 +646,13 @@ namespace MD301Plus
                 case EditorButton.Keyboard: result.Trigger = keyboard.Text.Trim(); result.Button = "keyboard"; break;
                 default: throw new SettingsException("Choose the button that opens your ring.");
             }
-            result.Validate();
+            RingSettings validation = result;
+            if (result.MouseModel == null)
+            {
+                validation = result.Copy();
+                validation.MouseModel = IsG305X ? RingSettings.G305X : RingSettings.MD301;
+            }
+            validation.Validate();
             result.Trigger = TriggerBinding.Parse(result.Trigger).Display;
             return result;
         }
@@ -572,7 +667,7 @@ namespace MD301Plus
                 SetSetupPaused(false);
                 dirty = false;
                 status.Text = next.Button == "dpi" ?
-                    "Saved. Map DPI to " + next.Trigger + " in Gear Link, then press the button below the scroll wheel." :
+                    "Saved. Map DPI to " + next.Trigger + (IsG305X ? " in G HUB." : " in Gear Link, then press the button below the scroll wheel.") :
                     "Saved. Press your assigned mouse button to open the ring.";
             }
             catch (SettingsException ex) { status.Text = ex.Message + (IsSetupPaused ? " Ring remains paused; fix and save, or close to resume." : ""); }
@@ -591,7 +686,7 @@ namespace MD301Plus
         {
             IsSetupPaused = paused;
             pausedNotice.Visible = paused;
-            if (paused) status.Text = "Ring paused for Gear Link setup. Save changes to apply, or close to resume the saved ring.";
+            if (paused) status.Text = "Ring paused for button setup. Save changes to apply, or close to resume the saved ring.";
         }
 
         internal void NotifyTriggerReceived()
@@ -609,13 +704,33 @@ namespace MD301Plus
 
         private void Preview()
         {
-            try { preview(ReadSettings()); }
+            try
+            {
+                RingSettings draft = ReadSettings();
+                if (draft.MouseModel == null) draft.MouseModel = IsG305X ? RingSettings.G305X : RingSettings.MD301;
+                preview(draft);
+            }
             catch (SettingsException ex) { status.Text = ex.Message; }
             catch (ExternalException ex) { AppLog.ShowError(this, "Cannot preview ring", ex); }
         }
 
         private void OpenGearLink()
         {
+            if (IsG305X)
+            {
+                try
+                {
+                    if (pauseForSetup != null && !IsSetupPaused)
+                    {
+                        pauseForSetup();
+                        SetSetupPaused(true);
+                    }
+                    status.Text = "Open G HUB and map the DPI button. Return here and save, or close to resume the saved ring.";
+                }
+                catch (Win32Exception error) { AppLog.ShowError(this, "Cannot pause for G HUB setup", error); }
+                catch (InvalidOperationException error) { AppLog.ShowError(this, "Cannot pause for G HUB setup", error); }
+                return;
+            }
             try
             {
                 if (launcher.IsBusy)

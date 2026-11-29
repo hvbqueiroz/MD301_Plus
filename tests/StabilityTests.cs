@@ -709,6 +709,36 @@ namespace MD301Plus.Tests
             Check(MouseBatteryReader.ClassifyFailure(995, true) == BatteryRead.Asleep &&
                 MouseBatteryReader.ClassifyFailure(121, false) == BatteryRead.Asleep,
                 "Device timeouts remain distinct from access and driver failures");
+            int cancels = 0;
+            using (BatteryTransferWatchdog watchdog = new BatteryTransferWatchdog(delegate { cancels++; }, 10000))
+            {
+                watchdog.Fire();
+                watchdog.Fire();
+                Check(watchdog.Stop() && cancels == 2, "A watchdog retries cancellation until its transfer finishes");
+                watchdog.Fire();
+                Check(cancels == 2, "A completed transfer cannot cancel a later transfer");
+            }
+            using (BatteryTransferWatchdog watchdog = new BatteryTransferWatchdog(delegate { cancels++; }, 10000))
+                Check(!watchdog.Stop(), "A completed transfer is not classified as a watchdog timeout");
+            using (ManualResetEvent started = new ManualResetEvent(false))
+            using (ManualResetEvent release = new ManualResetEvent(false))
+            using (ManualResetEvent stopped = new ManualResetEvent(false))
+            using (BatteryTransferWatchdog watchdog = new BatteryTransferWatchdog(delegate
+            {
+                started.Set();
+                release.WaitOne();
+            }, 1))
+            {
+                try
+                {
+                    Check(started.WaitOne(3000), "The watchdog callback starts");
+                    ThreadPool.QueueUserWorkItem(delegate { watchdog.Stop(); stopped.Set(); });
+                    Check(!stopped.WaitOne(50), "Stopping waits for an in-flight cancellation");
+                    release.Set();
+                    Check(stopped.WaitOne(3000), "The transfer completes after the cancellation callback drains");
+                }
+                finally { release.Set(); }
+            }
             foreach (int error in new[] { 5, 6, 31, 995 })
                 Throws<Win32Exception>(delegate { MouseBatteryReader.ClassifyFailure(error, false); },
                     "Unexpected native failures are reported, not disguised as sleeping: " + error);
