@@ -316,10 +316,15 @@ namespace MD301Plus
         {
             RingAction value;
             int source;
-            dropSlot = Geometry().HitTest(PointToClient(new Point(e.X, e.Y)));
-            e.Effect = dropSlot >= 0 && drag.TryRead(e.Data, out value, out source) ?
+            int slot = Geometry().HitTest(PointToClient(new Point(e.X, e.Y)));
+            e.Effect = slot >= 0 && drag.TryRead(e.Data, out value, out source) ?
                 (source >= 0 ? DragDropEffects.Move : DragDropEffects.Copy) : DragDropEffects.None;
-            Invalidate();
+            if (e.Effect == DragDropEffects.None) slot = -1;
+            if (dropSlot != slot)
+            {
+                dropSlot = slot;
+                Invalidate();
+            }
         }
 
         protected override void OnDragLeave(EventArgs e)

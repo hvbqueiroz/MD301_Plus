@@ -101,6 +101,14 @@ try {
     Assert (Test-Path -LiteralPath $installedExe) "installs MD301Plus.exe in $installDir"
     Assert (Test-Path -LiteralPath ($installedExe + '.config')) 'installs MD301Plus.exe.config'
     Assert ((Get-FileHash -LiteralPath $installedExe).Hash -eq (Get-FileHash -LiteralPath $builtExe).Hash) 'installs the app from this build'
+    $setupSignature = Get-AuthenticodeSignature -LiteralPath $setupPath
+    if ($setupSignature.Status -ne 'NotSigned') {
+        foreach ($binary in $setupPath, $installedExe, $uninstaller) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $binary
+            Assert ($signature.Status -eq 'Valid' -and $signature.SignatureType -eq 'Authenticode' -and
+                $signature.TimeStamperCertificate) ('has a valid, embedded, timestamped signature: ' + (Split-Path -Leaf $binary))
+        }
+    }
     Assert (Test-Path -LiteralPath $shortcut) 'adds MD301 Plus to the Start menu'
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
     Assert ($link.TargetPath -eq $installedExe -and $link.Arguments -eq '--settings') 'the Start menu shortcut opens Settings in the installed app'

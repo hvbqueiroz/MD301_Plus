@@ -19,6 +19,11 @@
 ; Never change AppId: Windows uses it to recognize upgrades and the uninstall entry.
 #define AppId "{99A44711-DF5B-403A-91B7-72707F7C2119}"
 #define StartupKey "Software\Microsoft\Windows\CurrentVersion\Run"
+#ifdef SigningDirectory
+  #define AppFileFlags "ignoreversion sign"
+#else
+  #define AppFileFlags "ignoreversion"
+#endif
 
 [Setup]
 AppId={{#AppId}
@@ -44,6 +49,11 @@ UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExeName}
 Compression=lzma2/max
 SolidCompression=yes
+#ifdef SigningDirectory
+SignTool=MD301PlusSigning
+SignedUninstaller=yes
+SignedUninstallerDir={#SigningDirectory}
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -52,7 +62,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "startup"; Description: "Start {#AppName} when I sign in to Windows"
 
 [Files]
-Source: "{#AppBinDir}\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#AppBinDir}\{#AppExeName}"; DestDir: "{app}"; Flags: {#AppFileFlags}
 Source: "{#AppBinDir}\{#AppExeName}.config"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

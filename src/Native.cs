@@ -16,6 +16,7 @@ namespace MD301Plus
         internal const uint NoRepeat = 0x4000;
         internal const uint KeyUp = 0x0002;
         internal const uint ExtendedKey = 0x0001;
+        internal static readonly object MouseHookOrder = new object();
 
         [StructLayout(LayoutKind.Sequential)]
         internal struct NativePoint
@@ -126,6 +127,14 @@ namespace MD301Plus
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static extern bool PostMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        internal static extern IntPtr SendMessageTimeout(IntPtr window, int message, IntPtr wParam, IntPtr lParam,
+            uint flags, uint timeout, out IntPtr result);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool ReplyMessage(IntPtr result);
 
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -270,8 +279,11 @@ namespace MD301Plus
         private bool horizontalScroll;
         private int heldSides;
         private int usedSides;
+        private int discardedSideReleases;
         private MouseInputTarget backTarget, forwardTarget;
         private volatile bool disposed;
+        private bool rearming, rearmTimedOut;
+        private int inputEpoch, stateEpoch;
 
         internal struct MouseInputTarget : IEquatable<MouseInputTarget>
         {
@@ -294,6 +306,7 @@ namespace MD301Plus
             internal int Delta;
             internal uint Side;
             internal MouseInputTarget Target;
+            internal int Epoch;
         }
 
         internal MouseButtonListener(MouseButtonTrigger button, Action<MouseButtonTrigger> triggered,
@@ -317,17 +330,92 @@ namespace MD301Plus
             if (worker != null) throw new InvalidOperationException("The mouse-button listener is already running.");
             worker = new HookThread(delegate
             {
-                hook = Native.SetWindowsHookEx(14, callback, Native.GetModuleHandle(null), 0);
-                if (hook == IntPtr.Zero)
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot listen for mouse buttons or scrolling.");
+                lock (Native.MouseHookOrder) hook = InstallHook();
             }, ReleaseHook);
         }
 
         internal bool IsRunning { get { return worker != null && worker.IsRunning; } }
 
+        internal void Rearm(Action<Exception, bool> completed, Func<bool> hasPriorityCapture = null)
+        {
+            if (!IsRunning) throw new InvalidOperationException("The mouse input listener stopped. Choose Resume saved ring to restart it.");
+            if (rearming)
+            {
+                if (rearmTimedOut) completed(RearmTimeout(), false);
+                return;
+            }
+            bool deferred = false;
+            worker.RunAsync(delegate
+            {
+                lock (Native.MouseHookOrder)
+                {
+                    if (disposed) return;
+                    // A later hook gets first refusal. Never move ahead of a temporary capture.
+                    deferred = hasPriorityCapture != null && hasPriorityCapture();
+                    if (!deferred) ReplaceHook();
+                }
+            }, delegate(Exception error)
+            {
+                rearming = rearmTimedOut = false;
+                if (!disposed) completed(error, deferred);
+            }, delegate
+            {
+                rearmTimedOut = true;
+                completed(RearmTimeout(), false);
+            });
+            rearming = true;
+        }
+
+        private static TimeoutException RearmTimeout()
+        {
+            return new TimeoutException("The mouse input listener is not responding. If it does not recover, restart MD301 Plus.");
+        }
+
+        private void ReplaceHook()
+        {
+            // Keep the dispatcher, held buttons, and pending replay. Only replace the native hook.
+            IntPtr replacement = InstallHook();
+            if (hook == replacement)
+                InvalidateGestures(); // Windows reused a removed hook's handle.
+            else if (hook != IntPtr.Zero && !Native.UnhookWindowsHookEx(hook))
+            {
+                int error = Marshal.GetLastWin32Error();
+                const int invalidHook = 1404; // Windows may already have removed the old hook.
+                if (error == invalidHook) InvalidateGestures();
+                else
+                {
+                    if (!Native.UnhookWindowsHookEx(replacement))
+                        AppLog.Error("Releasing an unused mouse hook", new Win32Exception(Marshal.GetLastWin32Error()));
+                    throw new Win32Exception(error, "Could not replace the previous mouse hook.");
+                }
+            }
+            hook = replacement;
+        }
+
+        private IntPtr InstallHook()
+        {
+            IntPtr installed = Native.SetWindowsHookEx(14, callback, Native.GetModuleHandle(null), 0);
+            if (installed == IntPtr.Zero)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot listen for mouse buttons or scrolling.");
+            return installed;
+        }
+
         internal bool HorizontalScroll
         {
             set { lock (stateLock) horizontalScroll = value; }
+        }
+
+        internal void InvalidateGestures() { Interlocked.Increment(ref inputEpoch); }
+
+        private void DiscardOldInput()
+        {
+            int current = Volatile.Read(ref inputEpoch);
+            if (stateEpoch == current) return;
+            stateEpoch = current;
+            discardedSideReleases |= heldSides;
+            pressed = MouseButtonTrigger.None;
+            heldSides = usedSides = 0;
+            pendingInput.Clear();
         }
 
         private IntPtr MouseCallback(int code, IntPtr message, IntPtr data)
@@ -348,6 +436,7 @@ namespace MD301Plus
             lock (stateLock)
             {
                 if (disposed) return false;
+                DiscardOldInput();
                 if (message == VerticalWheel)
                 {
                     if (!horizontalScroll || heldSides == 0) return false;
@@ -361,6 +450,11 @@ namespace MD301Plus
                 if (current == MouseButtonTrigger.None) return false;
                 bool down = Native.IsTriggerButtonDown(message);
                 int side = current == MouseButtonTrigger.Back ? 1 : current == MouseButtonTrigger.Forward ? 2 : 0;
+                if ((discardedSideReleases & side) != 0)
+                {
+                    discardedSideReleases &= ~side;
+                    if (!down) return true; // Windows never received the press and can navigate on release alone.
+                }
                 // Defer side clicks until release so a scroll gesture never also navigates or opens the ring.
                 if (side != 0 && ((heldSides & side) != 0 || (horizontalScroll && down && pressed != current)))
                 {
@@ -404,7 +498,7 @@ namespace MD301Plus
 
         private void DispatchClick(MouseButtonTrigger current)
         {
-            if (Native.PostMessage(Handle, ClickMessage, new IntPtr((int)current), IntPtr.Zero)) return;
+            if (Native.PostMessage(Handle, ClickMessage, new IntPtr((int)current), new IntPtr(stateEpoch))) return;
             Win32Exception error = new Win32Exception(Marshal.GetLastWin32Error());
             ThreadPool.QueueUserWorkItem(delegate { AppLog.Error("Dispatching a mouse-button trigger", error); });
         }
@@ -423,6 +517,7 @@ namespace MD301Plus
         // SendInput can reenter the hook chain. Never wait for it inside a low-level callback.
         private void QueueInput(PendingMouseInput input)
         {
+            input.Epoch = stateEpoch;
             LinkedListNode<PendingMouseInput> tail = pendingInput.Last;
             if (input.Delta != 0 && tail != null && tail.Value.Delta != 0 &&
                 Math.Sign(input.Delta) == Math.Sign(tail.Value.Delta) && input.Target.Equals(tail.Value.Target))
@@ -455,6 +550,7 @@ namespace MD301Plus
                     PendingMouseInput next;
                     lock (stateLock)
                     {
+                        DiscardOldInput();
                         if (disposed || pendingInput.Count == 0)
                         {
                             pendingInput.Clear();
@@ -472,18 +568,23 @@ namespace MD301Plus
 
         private void DeliverInput(PendingMouseInput input)
         {
-            if (!input.Target.Equals(targetAt(Cursor.Position))) return;
+            if (!CanDeliverInput(input)) return;
             if (input.Delta != 0)
             {
                 uint delta = unchecked((uint)input.Delta);
-                if (SendMouse("Sending horizontal scroll", MouseInput(0x1000, delta)) == 0 && !disposed &&
-                    input.Target.Equals(targetAt(Cursor.Position)))
+                if (SendMouse("Sending horizontal scroll", MouseInput(0x1000, delta)) == 0 && CanDeliverInput(input))
                     SendMouse("Restoring vertical scroll", MouseInput(0x0800, delta));
                 return;
             }
             Native.Input up = MouseInput(0x0100, input.Side);
             if (SendMouse("Replaying a side-button click", MouseInput(0x0080, input.Side), up) == 1)
                 SendMouse("Releasing a partially replayed side-button click", up);
+        }
+
+        private bool CanDeliverInput(PendingMouseInput input)
+        {
+            return input.Target.Equals(targetAt(Cursor.Position)) &&
+                !disposed && input.Epoch == Volatile.Read(ref inputEpoch);
         }
 
         private uint SendMouse(string operation, params Native.Input[] inputs)
@@ -503,7 +604,11 @@ namespace MD301Plus
         {
             if (message.Msg == ClickMessage && !disposed)
             {
-                triggered((MouseButtonTrigger)message.WParam.ToInt32());
+                long buttonId = message.WParam.ToInt64();
+                if (message.LParam.ToInt64() == Volatile.Read(ref inputEpoch) &&
+                    (buttonId == (int)MouseButtonTrigger.Back || buttonId == (int)MouseButtonTrigger.Forward ||
+                    buttonId == (int)MouseButtonTrigger.Middle))
+                    triggered((MouseButtonTrigger)buttonId);
                 return;
             }
             base.WndProc(ref message);
@@ -532,6 +637,8 @@ namespace MD301Plus
         private MouseButtonListener mouse;
         internal TriggerBinding Binding { get; private set; }
         internal bool HorizontalScroll { get; private set; }
+        internal bool UsesMouse { get { return Binding.MouseButton != MouseButtonTrigger.None || HorizontalScroll; } }
+        internal bool HasRunningMouse { get { return mouse != null && mouse.IsRunning; } }
         private readonly Action triggered;
         internal bool IsActive
         {
@@ -566,7 +673,7 @@ namespace MD301Plus
 
         internal bool PrepareMouse()
         {
-            if (mouse != null && mouse.IsRunning) return false;
+            if (HasRunningMouse) return false;
             if (mouse != null) { mouse.Dispose(); mouse = null; }
             MouseButtonListener listener = new MouseButtonListener(Binding.MouseButton, delegate { triggered(); }, false);
             try { listener.Start(); }
@@ -575,6 +682,18 @@ namespace MD301Plus
             mouse = listener;
             return true;
         }
+
+        internal void RearmMouse(Action<Exception, bool> completed, Func<bool> hasPriorityCapture)
+        {
+            if (mouse == null) throw new InvalidOperationException("The mouse input listener is unavailable. Choose Resume saved ring to restart it.");
+            MouseButtonListener listener = mouse;
+            listener.Rearm(delegate(Exception error, bool deferred)
+            {
+                if (mouse == listener) completed(error, deferred);
+            }, hasPriorityCapture);
+        }
+
+        internal void InvalidateMouseGestures() { if (mouse != null) mouse.InvalidateGestures(); }
 
         internal void SetHorizontalScroll(bool enabled)
         {
@@ -627,7 +746,8 @@ namespace MD301Plus
 
         protected override void WndProc(ref Message message)
         {
-            if (message.Msg == Native.HotkeyMessage && registrations.Contains(message.WParam.ToInt32()))
+            long id = message.WParam.ToInt64();
+            if (message.Msg == Native.HotkeyMessage && id > 0 && id <= int.MaxValue && registrations.Contains((int)id))
             {
                 Action handler = Triggered;
                 if (handler != null) handler();
@@ -650,13 +770,61 @@ namespace MD301Plus
     // Message-only windows do not receive the shutdown broadcasts used by Windows servicing.
     internal sealed class LifetimeWindow : NativeWindow, IDisposable
     {
+        internal const int PowerMessage = 0x0218;
+        internal const int SessionMessage = 0x02B1;
+        internal const int AutomaticResume = 0x12, InteractiveResume = 7;
+        internal const int ConsoleConnect = 1, RemoteConnect = 3, SessionLock = 7, SessionUnlock = 8;
+        private const int SessionServiceNotReady = 1702;
         private readonly Action shutdown;
+        private readonly Action resumed;
+        private readonly Action interrupted;
+        private System.Windows.Forms.Timer sessionRetry;
+        private bool sessionRegistered;
         private bool ending;
 
-        internal LifetimeWindow(string name, Action shutdown)
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool WTSRegisterSessionNotification(IntPtr window, int flags);
+
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool WTSUnRegisterSessionNotification(IntPtr window);
+
+        internal LifetimeWindow(string name, Action shutdown, Action resumed, Action interrupted)
         {
             this.shutdown = shutdown;
+            this.resumed = resumed;
+            this.interrupted = interrupted;
             CreateHandle(new CreateParams { Caption = name, ExStyle = 0x08000080 });
+            RegisterForSessionChanges();
+        }
+
+        private void RegisterForSessionChanges()
+        {
+            sessionRegistered = WTSRegisterSessionNotification(Handle, 0); // This session only.
+            if (!sessionRegistered)
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (error == SessionServiceNotReady)
+                {
+                    if (sessionRetry == null)
+                    {
+                        sessionRetry = new System.Windows.Forms.Timer { Interval = 2000 };
+                        sessionRetry.Tick += delegate { RegisterForSessionChanges(); };
+                        sessionRetry.Start();
+                    }
+                    return;
+                }
+                AppLog.Error("Watching for Windows session changes", new Win32Exception(error));
+            }
+            StopSessionRetry();
+        }
+
+        private void StopSessionRetry()
+        {
+            if (sessionRetry == null) return;
+            sessionRetry.Dispose();
+            sessionRetry = null;
         }
 
         protected override void WndProc(ref Message message)
@@ -675,11 +843,33 @@ namespace MD301Plus
                 }
                 return;
             }
+            long reason = message.WParam.ToInt64();
+            if (!ending && ((message.Msg == PowerMessage && reason == 4) || // PBT_APMSUSPEND
+                (message.Msg == SessionMessage && (reason == SessionLock || reason == 2 || reason == 4)))) // Disconnect
+            {
+                interrupted();
+                message.Result = new IntPtr(1);
+                return;
+            }
+            if (!ending && ((message.Msg == PowerMessage && (reason == AutomaticResume || reason == InteractiveResume)) ||
+                (message.Msg == SessionMessage && (reason == ConsoleConnect || reason == RemoteConnect || reason == SessionUnlock))))
+            {
+                resumed();
+                message.Result = new IntPtr(1);
+                return;
+            }
             base.WndProc(ref message);
         }
 
         public void Dispose()
         {
+            StopSessionRetry();
+            if (sessionRegistered)
+            {
+                sessionRegistered = false;
+                if (!WTSUnRegisterSessionNotification(Handle))
+                    AppLog.Error("Unregistering Windows session changes", new Win32Exception(Marshal.GetLastWin32Error()));
+            }
             if (Handle != IntPtr.Zero) DestroyHandle();
         }
     }
@@ -689,12 +879,15 @@ namespace MD301Plus
     {
         internal const string DefaultName = "MD301Plus.SettingsRequest";
         private const int RequestMessage = 0x8001;
+        private static readonly IntPtr Rejected = new IntPtr(2);
         private readonly Action requested;
+        private readonly Func<bool> accepting;
         private readonly NativeWindow identity = new NativeWindow();
 
-        internal SettingsRequestWindow(string name, Action requested, string instanceIdentity = null)
+        internal SettingsRequestWindow(string name, Action requested, string instanceIdentity = null, Func<bool> accepting = null)
         {
             this.requested = requested;
+            this.accepting = accepting;
             CreateHandle(new CreateParams { Caption = name, Parent = new IntPtr(-3) });
             try
             {
@@ -718,6 +911,11 @@ namespace MD301Plus
 
         internal static bool Send(string name, out string runningIdentity)
         {
+            return Send(name, 0, out runningIdentity);
+        }
+
+        internal static bool Send(string name, uint timeout, out string runningIdentity)
+        {
             runningIdentity = null;
             IntPtr window = Native.FindWindowEx(new IntPtr(-3), IntPtr.Zero, null, name);
             if (window == IntPtr.Zero) return false;
@@ -728,14 +926,24 @@ namespace MD301Plus
             uint process;
             // The launching process may pass its foreground permission so Settings appears in front.
             if (Native.GetWindowThreadProcessId(window, out process) != 0) Native.AllowSetForegroundWindow(process);
-            return Native.PostMessage(window, RequestMessage, IntPtr.Zero, IntPtr.Zero);
+            if (timeout == 0) return Native.PostMessage(window, RequestMessage, IntPtr.Zero, IntPtr.Zero);
+            IntPtr result;
+            // Wait for delivery; a post to an instance that is exiting can succeed without being handled.
+            const uint block = 1, abortIfHung = 2, errorOnExit = 0x20;
+            // Older running copies return zero for a request they handled.
+            return Native.SendMessageTimeout(window, RequestMessage, IntPtr.Zero, IntPtr.Zero,
+                block | abortIfHung | errorOnExit, timeout, out result) != IntPtr.Zero && result != Rejected;
         }
 
         protected override void WndProc(ref Message message)
         {
             if (message.Msg == RequestMessage)
             {
-                requested();
+                bool accepted = accepting == null || accepting();
+                message.Result = accepted ? new IntPtr(1) : Rejected;
+                // Release a synchronous sender before creating or activating a WinForms window.
+                Native.ReplyMessage(message.Result);
+                if (accepted) requested();
                 return;
             }
             base.WndProc(ref message);
@@ -791,9 +999,12 @@ namespace MD301Plus
             worker = new HookThread(delegate
             {
                 IntPtr module = Native.GetModuleHandle(null);
-                mouseHook = Native.SetWindowsHookEx(14, mouseCallback, module, 0);
-                if (mouseHook == IntPtr.Zero)
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot listen for menu clicks.");
+                lock (Native.MouseHookOrder)
+                {
+                    mouseHook = Native.SetWindowsHookEx(14, mouseCallback, module, 0);
+                    if (mouseHook == IntPtr.Zero)
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot listen for menu clicks.");
+                }
                 keyboardHook = Native.SetWindowsHookEx(13, keyboardCallback, module, 0);
                 if (keyboardHook == IntPtr.Zero)
                     throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot listen for Escape and action numbers.");
@@ -943,6 +1154,10 @@ namespace MD301Plus
             }
             try { context.Post(delegate { if (!disposed) action(index); }, null); }
             catch (InvalidOperationException error)
+            {
+                if (!disposed) ThreadPool.QueueUserWorkItem(delegate { AppLog.Error("Dispatching menu input", error); });
+            }
+            catch (InvalidAsynchronousStateException error)
             {
                 if (!disposed) ThreadPool.QueueUserWorkItem(delegate { AppLog.Error("Dispatching menu input", error); });
             }

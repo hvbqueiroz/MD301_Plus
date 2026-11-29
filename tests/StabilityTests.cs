@@ -35,13 +35,17 @@ namespace MD301Plus.Tests
             TestConcurrentLogging();
             TestSettingsRecovery(directory);
             TestPaletteEnter();
+            TestUiFailureMode(directory);
             TestHookThread();
+            TestMouseRearmDeadline();
+            TestMouseRearm();
             TestMenuThreadDispatch();
             TestMenuKeyboardOwnership();
             TestLaunchWorker(directory);
             TestLaunchProcess(directory);
             TestInstanceIdentity();
             TestGearLinkLaunchState();
+            TestStartupSettingsLaunch();
             TestStoreLaunchPolicy();
             TestPartialInputDelivery();
             TestBatteryFreshness();
@@ -98,6 +102,37 @@ namespace MD301Plus.Tests
             Check(store.LoadBackup().Actions[0].Label == "Previous copy", "Saving keeps the previous validated settings");
             string backupBytes = File.ReadAllText(store.BackupPath);
             string currentBytes = File.ReadAllText(store.FilePath);
+            foreach (System.Text.Encoding encoding in new[] {
+                new System.Text.UTF8Encoding(true), System.Text.Encoding.Unicode, System.Text.Encoding.BigEndianUnicode,
+                System.Text.Encoding.UTF32, new System.Text.UnicodeEncoding(false, false),
+                new System.Text.UnicodeEncoding(true, false)
+            })
+            {
+                File.WriteAllText(store.FilePath, currentBytes.Replace("Latest copy", "Caf\u00e9"), encoding);
+                File.WriteAllText(store.BackupPath, backupBytes.Replace("Previous copy", "Pr\u00e9vious"), encoding);
+                Check(store.Load().Actions[0].Label == "Caf\u00e9" && store.LoadBackup().Actions[0].Label == "Pr\u00e9vious",
+                    "Settings and backup accept non-ASCII " + encoding.WebName +
+                    (encoding.GetPreamble().Length == 0 ? " without a BOM" : " with a BOM"));
+            }
+            File.WriteAllText(store.FilePath, currentBytes);
+            File.WriteAllText(store.BackupPath, backupBytes);
+            using (FileStream held = new FileStream(store.FilePath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                Thread releaseFile = new Thread(delegate() { Thread.Sleep(70); held.Dispose(); });
+                releaseFile.IsBackground = true;
+                releaseFile.Start();
+                try { Check(store.Load().Actions[0].Label == "Latest copy", "Load retries a temporary sharing violation"); }
+                finally { Check(releaseFile.Join(1500), "The temporary settings lock is released"); }
+            }
+            using (FileStream held = new FileStream(store.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                held.Lock(0, 64);
+                Thread releaseRange = new Thread(delegate() { Thread.Sleep(70); held.Unlock(0, 64); });
+                releaseRange.IsBackground = true;
+                releaseRange.Start();
+                try { Check(store.Load().Actions[0].Label == "Latest copy", "Load retries a temporary lock on bytes within the file"); }
+                finally { Check(releaseRange.Join(1500), "The temporary byte-range lock is released"); }
+            }
             using (FileStream locked = new FileStream(store.BackupPath, FileMode.Open, FileAccess.Read, FileShare.None))
                 Throws<IOException>(delegate { store.Save(previous); }, "A locked backup reports the failed save");
             Check(File.ReadAllText(store.FilePath) == currentBytes && File.ReadAllText(store.BackupPath) == backupBytes,
@@ -306,6 +341,116 @@ namespace MD301Plus.Tests
                 WaitWithoutPumping(delegate { return worker.IsStopped; }, "Slow cleanup eventually finishes");
             }
             Console.WriteLine("PASS: input-thread isolation through a UI stall, native callbacks and startup/shutdown cleanup");
+        }
+
+        private static void TestMouseRearmDeadline()
+        {
+            int calls = 0, timeouts = 0;
+            Exception failure = null;
+            bool complete = false, deferred = false;
+            using (ManualResetEvent stalled = new ManualResetEvent(false))
+            using (ManualResetEventSlim release = new ManualResetEventSlim())
+            using (HookThread worker = new HookThread(delegate { }, delegate { }))
+            using (MouseButtonListener listener = new MouseButtonListener(MouseButtonTrigger.Back, delegate { }))
+            {
+                // Exercise listener bookkeeping without stalling a registered global hook.
+                typeof(MouseButtonListener).GetField("worker", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .SetValue(listener, worker);
+                Func<bool> priorityCapture = delegate { Interlocked.Increment(ref calls); return true; };
+                Action<Exception, bool> completed = delegate(Exception error, bool waitingForCapture)
+                {
+                    if (error is TimeoutException) { timeouts++; return; }
+                    failure = error;
+                    deferred = waitingForCapture;
+                    complete = true;
+                };
+                worker.RunAsync(delegate
+                {
+                    Stopwatch stall = Stopwatch.StartNew();
+                    stalled.Set();
+                    while (!release.IsSet && stall.ElapsedMilliseconds < 8000) Thread.Sleep(10);
+                }, delegate { });
+                try
+                {
+                    Check(stalled.WaitOne(1500), "The hook worker is not ready to process recovery");
+                    Stopwatch clock = Stopwatch.StartNew();
+                    listener.Rearm(completed, priorityCapture);
+                    Check(!complete && clock.ElapsedMilliseconds < 1000, "Mouse rearm does not wait on a stalled hook worker");
+                    PumpUntil(delegate { return timeouts == 1; }, "A stalled hook worker reports a bounded recovery timeout",
+                        HookThread.StartupTimeoutMs + 2000);
+                    Exception retry = null;
+                    listener.Rearm(delegate(Exception error, bool waitingForCapture) { retry = error; }, priorityCapture);
+                    Check(Thread.VolatileRead(ref calls) == 0 && !complete && retry is TimeoutException,
+                        "A retry reports the pending timeout immediately without starting more work");
+                }
+                finally { release.Set(); }
+                PumpUntil(delegate { return complete; }, "Recovery reports completion after the blocked worker resumes");
+                Check(failure == null && deferred && timeouts == 1 && Thread.VolatileRead(ref calls) == 1,
+                    "The timed-out operation completes exactly once");
+                complete = false;
+                listener.Rearm(completed, priorityCapture);
+                bool staleTimeout = false;
+                listener.Rearm(delegate { staleTimeout = true; }, priorityCapture);
+                Check(!staleTimeout, "A retry during the next recovery does not report the previous timeout");
+                PumpUntil(delegate { return complete; }, "Late completion clears the timeout and allows a new recovery request");
+                Check(failure == null && timeouts == 1 && Thread.VolatileRead(ref calls) == 2,
+                    "The next recovery is queued normally without a stale timeout");
+            }
+        }
+
+        private static void TestMouseRearm()
+        {
+            const int down = 0x020B, up = 0x020C;
+            const uint back = 1u << 16, forward = 2u << 16;
+            int triggers = 0, taps = 0, duplicate = 0;
+            Exception failure = null;
+            bool complete = false;
+            using (MouseButtonListener listener = new MouseButtonListener(MouseButtonTrigger.Back, delegate { triggers++; },
+                send: delegate(uint count, Native.Input[] input, int size)
+                {
+                    if (count == 2 && input[0].Data.Mouse.MouseData == 2) Interlocked.Increment(ref taps);
+                    return count;
+                }, targetAt: delegate { return new MouseButtonListener.MouseInputTarget(IntPtr.Zero, IntPtr.Zero); }))
+            {
+                listener.Start();
+                listener.HorizontalScroll = true;
+                HookThread worker = (HookThread)typeof(MouseButtonListener).GetField("worker",
+                    BindingFlags.Instance | BindingFlags.NonPublic).GetValue(listener);
+                Check(listener.ProcessMouseEvent(down, back) && listener.ProcessMouseEvent(down, forward),
+                    "The listener owns the trigger press and deferred navigation tap before rearm");
+                listener.Rearm(delegate(Exception error, bool deferred) { failure = error; complete = true; });
+                listener.Rearm(delegate { duplicate++; });
+                PumpUntil(delegate { return complete; }, "The mouse hook rearm reports completion on the UI thread");
+                Check(failure == null && listener.IsRunning, "The existing listener has a working replacement hook");
+                Check(listener.ProcessMouseEvent(up, back) && listener.ProcessMouseEvent(up, forward),
+                    "Rearming preserves ownership of both releases");
+                PumpUntil(delegate { return triggers == 1 && Thread.VolatileRead(ref taps) == 1; },
+                    "The held trigger and deferred navigation tap are both delivered once after rearm");
+                Check(listener.ProcessMouseEvent(down, forward), "A side-button hold starts before the session changes");
+                listener.InvalidateGestures();
+                Check(!listener.ProcessMouseEvent(0x020A, 120u << 16),
+                    "A missed side-button release on the lock screen cannot redirect later wheel input");
+                Check(listener.ProcessMouseEvent(up, forward), "A release for a discarded press cannot navigate");
+                Check(listener.ProcessMouseEvent(down, forward), "Capture a new hold before simulating silent hook removal");
+                IntPtr handle = (IntPtr)typeof(MouseButtonListener).GetField("hook",
+                    BindingFlags.Instance | BindingFlags.NonPublic).GetValue(listener);
+                bool removed = false;
+                worker.RunAsync(delegate
+                {
+                    if (!Native.UnhookWindowsHookEx(handle)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                }, delegate(Exception error) { failure = error; removed = true; });
+                PumpUntil(delegate { return removed; }, "Simulate Windows silently removing the hook");
+                Check(failure == null, "The old hook was removed without disposing the listener");
+                complete = false;
+                listener.Rearm(delegate(Exception error, bool deferred) { failure = error; complete = true; });
+                PumpUntil(delegate { return complete; }, "Rearm after silent hook removal");
+                Check(failure == null && !listener.ProcessMouseEvent(0x020A, 120u << 16),
+                    "Replacing a missing hook discards the old side-button hold");
+                Check(listener.ProcessMouseEvent(down, forward) && listener.ProcessMouseEvent(up, forward),
+                    "A fresh press replaces a discarded gesture whose release was missed");
+                PumpUntil(delegate { return Thread.VolatileRead(ref taps) == 2; }, "Only the fresh tap replays after recovery");
+                Check(duplicate == 0, "Concurrent rearm requests coalesce");
+            }
         }
 
         private static void TestMenuThreadDispatch()
@@ -648,7 +793,7 @@ namespace MD301Plus.Tests
                 PumpUntil(delegate { return requests == 2; }, "A different copy still opens its Settings safely");
             }
             using (TestRequestWindow legacy = new TestRequestWindow(name))
-                Check(SettingsRequestWindow.Send(name, out running) && running == null,
+                Check(SettingsRequestWindow.Send(name, 100, out running) && running == null,
                     "Older copies without an identity marker remain reachable but are explicitly unidentified");
             Check(!SettingsRequestWindow.Send(name, out running), "Identity and request windows are removed together");
             using (Process probe = Process.Start(new ProcessStartInfo(typeof(TestRunner).Assembly.Location,
@@ -661,9 +806,9 @@ namespace MD301Plus.Tests
                         IntPtr window = Native.FindWindowEx(new IntPtr(-3), IntPtr.Zero, null, name);
                         return window != IntPtr.Zero && Native.FindWindowEx(window, IntPtr.Zero, null, null) != IntPtr.Zero;
                     }, "A separate process exposes its running-copy marker", 3000);
-                    Check(SettingsRequestWindow.Send(name, out running) && running == AppInfo.InstanceIdentity,
-                        "Build and installation identity are readable across process boundaries without synchronous messages");
-                    Check(probe.WaitForExit(1500), "The cross-process Settings request reaches its owner");
+                    Check(SettingsRequestWindow.Send(name, 1000, out running) && running == AppInfo.InstanceIdentity,
+                        "A cross-process request acknowledges delivery before a slow Settings callback completes");
+                    Check(probe.WaitForExit(3000), "The cross-process Settings request reaches its owner");
                 }
                 finally
                 {
@@ -674,7 +819,74 @@ namespace MD301Plus.Tests
                     }
                 }
             }
+            using (Mutex instance = new Mutex())
+            using (ManualResetEvent owned = new ManualResetEvent(false))
+            using (ManualResetEvent rejected = new ManualResetEvent(false))
+            using (SettingsRequestWindow exiting = new SettingsRequestWindow(name,
+                delegate { throw new TestFailure("The exiting instance handled a rejected request."); },
+                accepting: delegate { rejected.Set(); return false; }))
+            {
+                Thread owner = new Thread(delegate()
+                {
+                    instance.WaitOne();
+                    owned.Set();
+                    rejected.WaitOne(1500);
+                    instance.ReleaseMutex();
+                });
+                owner.IsBackground = true;
+                owner.Start();
+                try
+                {
+                    Check(owned.WaitOne(1500), "The exiting instance still owns its mutex");
+                    bool acquired;
+                    Check(!Program.RequestSettingsOrAcquire(instance, name, out acquired, out running) && acquired,
+                        "A rejected handoff lets the relaunch take ownership when the closing instance releases its mutex");
+                    if (acquired) instance.ReleaseMutex();
+                }
+                finally { Check(owner.Join(1500), "The exiting test instance finishes"); }
+            }
             Console.WriteLine("PASS: running-copy identity, mismatched installations and legacy handoff");
+        }
+
+        private static bool PropagatesUiFailure()
+        {
+            InvalidOperationException expected = new InvalidOperationException("UI dispatch failure probe");
+            ThreadExceptionEventHandler unexpected = delegate { Application.ExitThread(); };
+            Application.ThreadException += unexpected;
+            try
+            {
+                using (Form form = new Form())
+                {
+                    if (form.Handle == IntPtr.Zero) return false;
+                    form.BeginInvoke(new Action(delegate { throw expected; }));
+                    try { Application.Run(); }
+                    catch (TargetInvocationException failure) { return ReferenceEquals(failure.InnerException, expected); }
+                }
+                return false;
+            }
+            finally { Application.ThreadException -= unexpected; }
+        }
+
+        private static void TestUiFailureMode(string directory)
+        {
+            using (Process probe = Process.Start(new ProcessStartInfo(typeof(TestRunner).Assembly.Location,
+                "--ui-failure-probe \"" + Path.Combine(directory, "ui-failure-probe.log") + "\"")
+                { UseShellExecute = false, CreateNoWindow = true }))
+            {
+                try
+                {
+                    Check(probe.WaitForExit(5000) && probe.ExitCode == 0,
+                        "Unhandled WinForms callbacks propagate to the process or worker boundary on every UI thread");
+                }
+                finally
+                {
+                    if (!probe.HasExited)
+                    {
+                        probe.Kill();
+                        Check(probe.WaitForExit(1000), "The failed UI mode probe is stopped");
+                    }
+                }
+            }
         }
 
         private sealed class TestRequestWindow : NativeWindow, IDisposable
@@ -727,6 +939,18 @@ namespace MD301Plus.Tests
             Check(MouseBatteryReader.ReadCollections(out percent, ref cached,
                 delegate { return new List<string> { "dongle", "denied" }; }, switchedConnection) == BatteryRead.Asleep &&
                 cached == "dongle" && percent == MouseBattery.Unknown, "An asleep receiver is retained if an alternate fails");
+            const string alternateError = "Checking alternate MD301 battery connections";
+            int failureCount = RegexCount(File.ReadAllText(AppLog.FilePath), alternateError);
+            MouseBatteryReader.ReadCollections(out percent, ref cached,
+                delegate { return new List<string> { "dongle", "denied" }; }, switchedConnection);
+            Check(failureCount > 0 && RegexCount(File.ReadAllText(AppLog.FilePath), alternateError) == failureCount,
+                "An unchanged alternate-connection error is not logged on every read");
+            MouseBatteryReader.ReadCollections(out percent, ref cached,
+                delegate { return new List<string> { "dongle" }; }, switchedConnection);
+            MouseBatteryReader.ReadCollections(out percent, ref cached,
+                delegate { return new List<string> { "dongle", "denied" }; }, switchedConnection);
+            Check(RegexCount(File.ReadAllText(AppLog.FilePath), alternateError) == failureCount + 1,
+                "A recovered alternate-connection failure is reported if it returns");
             foreach (int error in new[] { 2, 3, 433, 1167 })
                 Check(MouseBatteryReader.ClassifyFailure(error, false) == BatteryRead.Missing,
                     "Disconnected devices clear the cached path: " + error);
@@ -779,8 +1003,11 @@ namespace MD301Plus.Tests
                 Pump(30);
                 Check(reads == 1, "An immediate second refresh is throttled across signed rollover");
                 now = unchecked(now + 5000);
-                battery.Refresh();
-                PumpUntil(delegate { return battery.Percent == 2; }, "Refresh resumes after the interval at long uptime");
+                PumpUntil(delegate { battery.Refresh(); return battery.Percent == 2; },
+                    "Refresh resumes after the interval at long uptime");
+                now = unchecked((int)(now + 2592000000L));
+                PumpUntil(delegate { battery.Refresh(); return battery.Percent == 3; },
+                    "A refresh after a 30-day gap is not throttled");
             }
             Console.WriteLine("PASS: battery native error classification and wrap-safe refresh throttling");
         }
@@ -854,6 +1081,35 @@ namespace MD301Plus.Tests
                 form.Hide();
             }
             Console.WriteLine("PASS: Gear Link launch pause timing and protection against late setup-state changes");
+        }
+
+        private static void TestStartupSettingsLaunch()
+        {
+            string requested = null;
+            using (ManualResetEvent opened = new ManualResetEvent(false))
+            using (ManualResetEvent release = new ManualResetEvent(false))
+            using (BackgroundSettingsPreview form = new BackgroundSettingsPreview(RingSettings.CreateDefault(), openLink: delegate(string target)
+            {
+                requested = target;
+                opened.Set();
+                if (!release.WaitOne(5000)) throw new TimeoutException("Startup settings probe was not released.");
+            }))
+            {
+                LinkLabel link = (LinkLabel)form.Controls.Find("WindowsStartupSettings", true)[0];
+                try
+                {
+                    typeof(LinkLabel).GetMethod("OnLinkClicked", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(link, new object[] { new LinkLabelLinkClickedEventArgs(link.Links[0]) });
+                    Check(opened.WaitOne(1500) && !link.Enabled && requested == LaunchProcess.StartupSettingsTarget,
+                        "The Startup settings link returns while the shell request is still in progress");
+                }
+                finally { release.Set(); }
+                PumpUntil(delegate { return link.Enabled; }, "Startup settings launch completion re-enables the link");
+            }
+            Throws<SettingsException>(delegate { RingAction.ValidateLaunchTarget(LaunchProcess.StartupSettingsTarget); },
+                "The internal Settings link cannot be assigned as a user action");
+            Throws<SettingsException>(delegate { LaunchProcess.ValidateTarget("ms-settings:windowsupdate", delegate { return true; }); },
+                "The launch helper does not allow other Settings URLs");
         }
 
         private static void TestPartialInputDelivery()

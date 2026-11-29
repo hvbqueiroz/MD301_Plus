@@ -15,6 +15,7 @@ namespace MD301Plus
         private readonly Action pauseForSetup;
         private readonly Action resumeAfterSetup;
         private readonly ActionLauncher launcher;
+        private readonly ActionLauncher startupLauncher;
         private readonly ActionDragSession drag = new ActionDragSession();
         private readonly RadioButton[] sourceChoices;
         private readonly TextBox dpiKey;
@@ -49,7 +50,11 @@ namespace MD301Plus
         private BatteryReading md301Battery;
         private BatteryReading g305Battery;
         private string detectedMouse = RingSettings.MD301;
-        internal bool IsCapturingButton { get; private set; }
+        private volatile bool capturingButton;
+        internal bool IsCapturingButton { get { return capturingButton; } }
+        internal event Action ButtonCaptureClosed;
+        internal bool HasActiveDialog { get { return confirmingClose || IsCapturingButton || HasModalEditor; } }
+        internal event Action<Exception> ResumeOnCloseFailed;
         internal bool IsSetupPaused { get; private set; }
         internal bool IsDragging { get { return drag.IsActive; } }
         internal bool HasModalEditor
@@ -118,7 +123,8 @@ namespace MD301Plus
             {
                 Name = "HorizontalScroll", Text = "Hold Back or Forward to scroll sideways",
                 Checked = settings.HorizontalScroll, AutoSize = true,
-                AccessibleDescription = "Hold either side button and roll the wheel down for left or up for right."
+                AccessibleDescription = "Hold either side button and roll the wheel down for left or up for right. " +
+                    "Without scrolling, a press becomes a tap on release. Replayed input may not reach administrator apps."
             };
             horizontalScroll.CheckedChanged += delegate { MarkDirty("Horizontal scrolling changed. Save to apply it."); };
             headerOptions.Controls.Add(horizontalScroll);
@@ -245,7 +251,12 @@ namespace MD301Plus
             assignment.Controls.Add(setup);
             capture = Button("Detect side / wheel button", false);
             capture.Width = 228;
-            capture.Click += delegate { CaptureButton(); };
+            capture.Click += delegate
+            {
+                try { CaptureButton(); }
+                catch (Win32Exception ex) { AppLog.ShowError(this, "Cannot detect button", ex); }
+                catch (InvalidOperationException ex) { AppLog.ShowError(this, "Cannot detect button", ex); }
+            };
             assignment.Controls.Add(capture);
 
             TableLayoutPanel center = new TableLayoutPanel
@@ -410,11 +421,22 @@ namespace MD301Plus
                 LinkColor = Theme.Accent, ActiveLinkColor = Theme.Text, VisitedLinkColor = Theme.Accent,
                 Margin = new Padding(3, 14, 3, 3)
             };
+            Action<Exception> startupOpened = delegate(Exception error)
+            {
+                startupSettings.Enabled = true;
+                if (error != null) AppLog.ShowError(this, "Cannot open Startup settings", error);
+            };
+            startupLauncher = openLink == null ? new ActionLauncher(startupOpened) : new ActionLauncher(openLink, startupOpened);
             startupSettings.LinkClicked += delegate
             {
-                try { ShellLauncher.Open("ms-settings:startupapps"); }
-                catch (Win32Exception ex) { AppLog.ShowError(this, "Cannot open Startup settings", ex); }
-                catch (InvalidOperationException ex) { AppLog.ShowError(this, "Cannot open Startup settings", ex); }
+                if (startupLauncher.IsBusy) return;
+                try
+                {
+                    startupLauncher.Open(LaunchProcess.StartupSettingsTarget);
+                    startupSettings.Enabled = false;
+                }
+                catch (Win32Exception ex) { startupOpened(ex); }
+                catch (InvalidOperationException ex) { startupOpened(ex); }
             };
             startupPreferences.Controls.Add(startupSettings);
             Activated += delegate { if (!ShellLauncher.IsPackaged) RefreshStartup(); };
@@ -601,9 +623,9 @@ namespace MD301Plus
             }
         }
 
-        private void CaptureButton()
+        internal void CaptureButton()
         {
-            IsCapturingButton = true;
+            capturingButton = true;
             try
             {
                 using (ButtonCaptureForm captureForm = new ButtonCaptureForm())
@@ -612,9 +634,12 @@ namespace MD301Plus
                     if (captureForm.ShowDialog(this) == DialogResult.OK) SelectMouseButton(captureForm.SelectedButton);
                 }
             }
-            catch (Win32Exception ex) { AppLog.ShowError(this, "Cannot detect button", ex); }
-            catch (InvalidOperationException ex) { AppLog.ShowError(this, "Cannot detect button", ex); }
-            finally { IsCapturingButton = false; }
+            finally
+            {
+                capturingButton = false;
+                Action closed = ButtonCaptureClosed;
+                if (closed != null) closed();
+            }
         }
 
         private void EditSelected()
@@ -710,6 +735,12 @@ namespace MD301Plus
         internal void NotifyTriggerReceived()
         {
             status.Text = "Saved trigger received (" + savedTrigger + "). Media controls and Spotify are active; other actions are preview-only.";
+        }
+
+        internal void NotifyTriggerResumed()
+        {
+            SetSetupPaused(false);
+            status.Text = "Saved ring resumed.";
         }
 
         internal void ShowTriggerUnavailable(Exception error)
@@ -815,6 +846,7 @@ namespace MD301Plus
         protected override void Dispose(bool disposing)
         {
             if (disposing && launcher != null) launcher.Dispose();
+            if (disposing && startupLauncher != null) startupLauncher.Dispose();
             base.Dispose(disposing);
         }
 
@@ -826,7 +858,7 @@ namespace MD301Plus
 
         internal bool CloseForExit()
         {
-            if (confirmingClose || IsCapturingButton || HasModalEditor) return false;
+            if (HasActiveDialog) return false;
             closingForExit = true;
             try { Close(); return IsDisposed; }
             finally { closingForExit = false; }
@@ -854,18 +886,17 @@ namespace MD301Plus
                     resumeAfterSetup();
                     SetSetupPaused(false);
                 }
-                catch (Win32Exception error)
-                {
-                    e.Cancel = true;
-                    AppLog.ShowError(this, "Cannot resume the saved ring", error);
-                }
-                catch (InvalidOperationException error)
-                {
-                    e.Cancel = true;
-                    AppLog.ShowError(this, "Cannot resume the saved ring", error);
-                }
+                catch (ExternalException error) { ReportResumeOnCloseFailure(error); }
+                catch (InvalidOperationException error) { ReportResumeOnCloseFailure(error); }
             }
             base.OnFormClosing(e);
+        }
+
+        private void ReportResumeOnCloseFailure(Exception error)
+        {
+            Action<Exception> handler = ResumeOnCloseFailed;
+            if (handler != null) handler(error);
+            else AppLog.Error("Cannot resume the saved ring", error);
         }
     }
 }

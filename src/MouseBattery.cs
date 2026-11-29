@@ -115,6 +115,7 @@ namespace MD301Plus
         private const ushort VendorUsagePage = 0xFF01;
         private const int TimeoutMs = 1000;
         private static string cachedPath;
+        private static Exception alternateFailure;
 
         internal static byte[] BuildRequest()
         {
@@ -162,7 +163,11 @@ namespace MD301Plus
                 try
                 {
                     result = query(path, out percent);
-                    if (result == BatteryRead.Ok) return result;
+                    if (result == BatteryRead.Ok)
+                    {
+                        alternateFailure = null;
+                        return result;
+                    }
                 }
                 catch (Win32Exception error) { failure = error; }
                 catch (IOException error) { failure = error; }
@@ -181,6 +186,7 @@ namespace MD301Plus
                 {
                     cached = candidate;
                     percent = value;
+                    alternateFailure = null;
                     return read;
                 }
                 if (read == BatteryRead.Asleep && result == BatteryRead.Missing)
@@ -193,12 +199,16 @@ namespace MD301Plus
             {
                 if (result == BatteryRead.Asleep)
                 {
-                    AppLog.Error("Checking alternate MD301 battery connections", failure);
+                    if (alternateFailure == null || alternateFailure.GetType() != failure.GetType() ||
+                        alternateFailure.HResult != failure.HResult || alternateFailure.Message != failure.Message)
+                        AppLog.Error("Checking alternate MD301 battery connections", failure);
+                    alternateFailure = failure;
                     return result;
                 }
                 cached = null;
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
             }
+            alternateFailure = null;
             return result;
         }
 
@@ -325,7 +335,7 @@ namespace MD301Plus
         {
             if (error == 2 || error == 3 || error == 433 || error == 1167) return BatteryRead.Missing;
             if (error == 121 || error == 1460 || (error == 995 && timedOut)) return BatteryRead.Asleep;
-            throw new Win32Exception(error, "The " + device + " battery query failed (Windows error " + error + ").");
+            throw new Win32Exception(error, "The " + device + " HID query failed (Windows error " + error + ").");
         }
 
         internal static BatteryRead Transfer(bool write, SafeFileHandle handle, byte[] buffer,
@@ -345,7 +355,7 @@ namespace MD301Plus
                 int error = ok ? 0 : Marshal.GetLastWin32Error();
                 bool timedOut = watchdog.Stop();
                 if (!ok) return ClassifyFailure(error, timedOut, device);
-                if (count != buffer.Length) throw new IOException("The " + device + " battery query returned an incomplete HID report.");
+                if (count != buffer.Length) throw new IOException("The " + device + " query returned an incomplete HID report.");
                 return BatteryRead.Ok;
             }
         }
@@ -490,7 +500,8 @@ namespace MD301Plus
         internal void Refresh()
         {
             int now = tickCount();
-            if (disposed || unchecked(now - lastRefresh) < RefreshThrottleMs) return;
+            if (disposed || Thread.VolatileRead(ref busy) != 0 ||
+                unchecked((uint)(now - lastRefresh)) < RefreshThrottleMs) return;
             lastRefresh = now;
             ThreadPool.QueueUserWorkItem(delegate { Poll(); });
         }
@@ -534,6 +545,10 @@ namespace MD301Plus
                 if (disposed) return;
                 try { context.Post(delegate { RaiseChanged(); }, null); }
                 catch (InvalidOperationException error)
+                {
+                    if (!disposed) AppLog.Error("Dispatching battery status", error);
+                }
+                catch (InvalidAsynchronousStateException error)
                 {
                     if (!disposed) AppLog.Error("Dispatching battery status", error);
                 }

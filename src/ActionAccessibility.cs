@@ -85,7 +85,7 @@ namespace MD301Plus
             }
 
             public override string Name { get { return name(index); } set { base.Name = value; } }
-            public override string DefaultAction { get { return "Choose"; } }
+            public override string DefaultAction { get { return owner.Enabled ? "Choose" : null; } }
             public override AccessibleRole Role { get { return AccessibleRole.PushButton; } }
             public override AccessibleObject Parent { get { return parent; } }
             public override Rectangle Bounds
@@ -105,7 +105,7 @@ namespace MD301Plus
             public override void DoDefaultAction()
             {
                 if (owner.IsDisposed || !owner.Enabled) return;
-                Action action = delegate { invoke(index); };
+                Action action = delegate { if (owner.Enabled) invoke(index); };
                 if (owner.IsHandleCreated) owner.BeginInvoke(action);
                 else action();
             }

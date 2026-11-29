@@ -25,18 +25,13 @@ instead of shrinking or hiding common action names.
 
 ## Install
 
-The easiest way is to
-**[get MD301 Plus from the Microsoft Store](https://apps.microsoft.com/detail/9PG3VJDNT81F)**.
-The Store version is free, signed by Microsoft, and updates automatically, so
-SmartScreen and Smart App Control allow it. See
-[Microsoft Store package](#microsoft-store-package) for how it differs from the
-installer. If you already installed MD301 Plus from GitHub, uninstall that copy
-first so only one copy starts when you sign in.
-
-To use the installer instead, download **MD301Plus-Setup.exe** from the
-[latest release](https://github.com/HugoMSFT/MD301_Plus/releases/latest) and run it.
+Download **MD301Plus-Setup.exe** from the
+[latest GitHub release](https://github.com/hvbqueiroz/MD301_Plus/releases/latest)
+and run it. New versions are distributed through GitHub Releases.
 Setup needs Windows 10 or 11 with .NET Framework 4.8, which is included in
 Windows 10 version 1903 and later. It does not need administrator rights.
+If you are switching from a Store copy, [uninstall it](#removing-the-store-app)
+so you don't run two copies. Store and desktop copies keep separate settings.
 
 - MD301 Plus installs for the current user in `%LOCALAPPDATA%\Programs\MD301 Plus`
   and adds **MD301 Plus** to the Start menu. The Start menu shortcut opens Settings.
@@ -50,8 +45,8 @@ Windows 10 version 1903 and later. It does not need administrator rights.
   Windows manages their startup task.
 - To update, run the newer Setup. If MD301 Plus is running, Setup asks you to
   exit it from its tray menu first. Updating keeps your settings.
-- The installer is not code-signed yet, so Windows SmartScreen may warn about it.
-  Select **More info**, then **Run anyway**.
+- The installer is not code-signed yet. Windows SmartScreen may warn about it,
+  and [Smart App Control](#smart-app-control-blocked-md301-plus) may block it.
 - Uninstall from **Settings > Apps > Installed apps**. Uninstalling removes the
   app, its Start menu shortcut, and its sign-in entry, but keeps your settings in
   `%LOCALAPPDATA%\MD301Plus` in case you reinstall. Delete that folder to remove
@@ -94,21 +89,10 @@ so Windows can block them even after you install them. The release checksums and
 build provenance show where a file came from, but Smart App Control does not use
 them.
 
-Smart App Control has no way to allow one app. Unblocking the file, reinstalling,
-or using the portable ZIP won't help, because each uses the same unsigned app.
-Your choices are:
-
-- **Install the Microsoft Store version.** The Microsoft Store signs the apps
-  it publishes, so Smart App Control allows them.
-  [Get MD301 Plus from the Microsoft Store](https://apps.microsoft.com/detail/9PG3VJDNT81F),
-  after uninstalling the blocked copy from **Settings > Apps > Installed apps**.
-- **Turn Smart App Control off.** Open **Windows Security**, select **App &
-  browser control**, then **Smart App Control settings**, and select **Off**.
-  This removes Smart App Control protection for every app, not just MD301 Plus;
-  Microsoft Defender Antivirus and SmartScreen keep running. Recent Windows 11
-  updates let you turn Smart App Control back on from the same page. On older
-  Windows 11 versions, turning it back on required resetting or reinstalling
-  Windows, so update Windows first if you want to turn it back on later.
+Smart App Control has no per-app allow list. Reinstalling or using the portable
+ZIP does not fix a signing block. If Windows requires a trusted signature, use
+a signed build that meets your device's policy. On a managed PC, contact your
+administrator if you think the block is unexpected.
 
 To confirm that Smart App Control caused a block, open **Event Viewer >
 Applications and Services Logs > Microsoft > Windows > CodeIntegrity >
@@ -128,7 +112,7 @@ Other button -> Gear Link keyboard mapping -> F8 +-> Windows tray companion
 
 **MD301 Plus runs the overlay on Windows**. Direct assignment needs no Gear Link.
 Gear Link remains an optional way to configure buttons Windows cannot see.
-The app does not flash firmware or send commands that change mouse settings.
+The app does not flash firmware or change ASUS MD301 hardware settings.
 Its battery gauge uses a read-only ASUS vendor query. It does not require an
 ASUS SDK, Armoury Crate, Logi Options+, a browser tab, or administrator access.
 The optional single-key F8 mapping avoids requiring an ASUS companion; modified
@@ -238,7 +222,7 @@ DPI button. Choose **Automatic** to use a detected G305 X when no compatible
 MD301 is connected and switch back when the MD301 returns. G305 X detection does
 not require a battery percentage. Legacy settings
 without a model also use Automatic. Explicit model selections are preserved.
-The app does not program the mouse; existing ring actions remain unchanged.
+Existing ring actions remain unchanged.
 
 1. Connect the mouse using its LIGHTSPEED receiver and open Logitech G HUB.
 2. Choose a free function key from F1 through F11 in **Mapped key** (F8 is the
@@ -263,7 +247,7 @@ and reads only a device identified as G305 X SUPERLIGHT. C547 has been tested; C
 listed by Logitech but has not been tested with the app. When multiple receivers
 are connected, an unresponsive receiver or more than one identified G305 leaves
 the gauge unavailable rather than guessing which mouse's battery to show.
-No mouse firmware or G HUB settings are changed by MD301 Plus. Closing Settings
+MD301 Plus does not change Logitech firmware, button mappings, or G HUB profiles. Closing Settings
 while setup is paused resumes the last saved ring.
 
 ## Assign the below-scroll DPI button
@@ -284,9 +268,9 @@ mouse-button event until remapped.
    chosen key). Apply/save the mapping using Gear Link's controls.
 5. Return to MD301 Plus and click **Save changes** to apply and resume the ring.
    Press the DPI switch. While the editor has focus, media and volume controls
-   and the Spotify launcher still run, and the ring says **MEDIA ACTIVE**. Other actions remain
-   preview-only so shortcuts are not sent to the editor. **Preview ring**
-   is always inert, including media controls and Spotify.
+   and the Spotify launcher still run, and the ring says **MEDIA ACTIVE**.
+   Other actions remain preview-only so shortcuts are not sent to the editor.
+   **Preview ring** is always inert.
 
 This is an explicit DPI setup option, **not an automatic firmware remapper**.
 The Gear Link step is required. If pressing F8 on the keyboard opens the ring
@@ -295,7 +279,8 @@ and assignment in Gear Link.
 
 A persistent **RING PAUSED FOR SETUP** notice stays visible until saving or
 resuming. If you close the editor without saving, the previous saved trigger
-is resumed. If resuming fails, the editor stays open and reports the error.
+is resumed. If resuming fails, the app reports the error and leaves **Resume saved ring**
+available in the tray.
 The tray also offers **Resume saved ring**, including after a saved trigger could
 not start. If another app owns the shortcut, release it there and retry, or save
 a different shortcut.
@@ -327,7 +312,10 @@ top of Settings and click **Save changes**. Hold either side button and roll
 the wheel down to scroll left, or up to scroll right. This works independently
 of the ring assignment on mice that send standard Windows Back and Forward
 events. A side-button tap still navigates or opens the ring if assigned, but a
-scroll gesture does neither. The option is off by default. If your mouse's
+scroll gesture does neither. When this option is on, a hold without scrolling
+becomes a tap on release; turn it off for apps that use side-button holds.
+Replayed clicks and scrolling may not reach apps running as administrator.
+The option is off by default. If your mouse's
 companion software already remaps this gesture, use only one remapping.
 
 The mouse must emit an ordinary Back (`XBUTTON1`), Forward (`XBUTTON2`), or
@@ -471,17 +459,25 @@ requirements still apply, such as enabling clipboard history.
   or opening an app cannot stall them. Input listener startup has a two-second
   deadline; shutdown releases hooks on their owning thread without waiting on
   the editor. A listener still stopping must finish before a replacement starts.
+  Saving the current assignment or resuming/unlocking Windows refreshes the
+  persistent mouse hook in the background without re-registering keyboard
+  hotkeys. The ring and button-detection dialog keep input priority until
+  they close. Saving with a healthy hook preserves in-progress gestures;
+  sleep or session changes discard them because the listener may have missed
+  a button release. If the listener thread has stopped,
+  use **Resume saved ring** in the tray or save the assignment again.
   Number keys and Escape already held when the ring opens stay with the original
   app until released; only a fresh captured press/release selects an action.
-  Application launches and Gear Link browser requests use an isolated STA helper
-  process. Windows binds the helper to the tray process's lifetime before it can
+  Application launches, Gear Link, and the Windows Startup settings link use an
+  isolated STA helper process. Windows binds the helper to the tray process's lifetime before it can
   check the target or issue a shell request, so exiting or crashing MD301 Plus
   cannot leave a helper to launch an app later. Apps already launched are not
   terminated with the helper. A launch taking more than ten seconds stops that helper and reports
   an error, without queuing delayed launches. Windows may already have accepted
   the request, so check whether the target opened before trying again.
   There is no key history, telemetry, network service, or firmware modification.
-  The app itself writes no registry keys. The installer adds the Start menu
+  The desktop app changes the current user's sign-in entry when you use its startup checkbox.
+  The installer adds the Start menu
   shortcut, the Installed apps entry, and the optional sign-in entry under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; uninstalling removes
   them. A launch action can open its configured URL
@@ -495,6 +491,8 @@ requirements still apply, such as enabling clipboard history.
   Cancel exits without changing the file. Recovery keeps the original bytes in
   a uniquely named `settings.json.damaged-*.json` file, preserves the existing
   backup, and leaves the trigger unassigned until you choose and save one.
+  Reads retry short-lived file locks. If Windows continues to deny access,
+  startup offers to retry without changing the saved file.
   Exit the app before
   manually editing the file. The `trigger` accepts `None`, `Mouse4`, `Mouse5`,
   `MiddleMouse`, or a keyboard shortcut; existing version-1 keyboard settings
@@ -597,6 +595,21 @@ mode, also compare the keyboard trigger with the mapped mouse button.
 `-InnoSetupCompiler` with its path. The setup script is
 `installer\MD301Plus.iss`, and the version comes from `src\AssemblyInfo.cs`.
 
+For a signed build, use a publicly trusted code-signing certificate and an
+[Inno Setup sign command](https://jrsoftware.org/ishelp/topic_setup_signtool.htm).
+For example, with SignTool on `PATH` and the certificate in your Windows
+personal certificate store, replace `CERTIFICATE_THUMBPRINT` below:
+
+```powershell
+.\build.ps1 -Installer -InnoSetupSignCommand 'signtool.exe sign /sha1 CERTIFICATE_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $f'
+```
+
+Inno Setup signs the app, Setup, the temporary Setup executable, and the
+uninstaller. Signing only the finished `MD301Plus-Setup.exe` leaves the
+temporary executable unsigned. Keep credentials out of the sign command;
+use your signer's own authentication. The GitHub workflow remains unsigned
+until an authorized signer is configured.
+
 ```powershell
 .\tests\Installer.Tests.ps1 -Setup bin\MD301Plus-Setup.exe
 ```
@@ -610,9 +623,9 @@ pull request.
 
 ### Microsoft Store package
 
-The Microsoft Store signs the packages it publishes, so Smart App Control and
-SmartScreen trust the Store version without a paid code-signing certificate.
-`.\build.ps1 -Package` also builds `bin\MD301Plus.msix` from
+Each new GitHub release includes a versioned MSIX for manual upload to
+Microsoft Partner Center. The release workflow never submits to the Store.
+`.\build.ps1 -Package` builds `bin\MD301Plus.msix` from
 `packaging\AppxManifest.xml` and Store logos generated by
 `tools\New-AppIcon.ps1`. It needs `MakeAppx.exe` from the
 [Windows SDK](https://developer.microsoft.com/windows/downloads/windows-sdk/).
@@ -620,8 +633,17 @@ The build finds it on `PATH` or in the default Windows Kits folder; otherwise
 pass `-MakeAppx` with its path. The package version is `AssemblyFileVersion` in
 `src\AssemblyInfo.cs`, which must end in `.0`.
 
-The package is not signed. It is for uploading to Partner Center, which signs
-it; Windows will not install the unsigned file.
+With `-PackageIdentityName`, `-PackagePublisher`, and
+`-PackagePublisherDisplayName` set from Partner Center's **Product identity**
+page, the build also keeps `bin\packages\MD301Plus-<package-version>.msix`.
+This folder is ignored by Git. Each version is archived once; rebuilding the
+same version updates `bin\MD301Plus.msix` but leaves its archive copy intact.
+Without the identity values, the package is for local testing only. GitHub
+Actions uses the repository variables `STORE_IDENTITY_NAME`, `STORE_PUBLISHER`,
+and `STORE_PUBLISHER_DISPLAY_NAME` for the release copy.
+
+Windows will not install the unsigned package directly; upload it in the
+**Packages** section of an update submission on Partner Center.
 
 ```powershell
 .\tests\Package.Tests.ps1 -Package bin\MD301Plus.msix
@@ -631,8 +653,8 @@ This end-to-end test signs a copy with a temporary self-signed certificate,
 installs it, checks that opening it from Start opens Settings and that a second
 launch hands off to the running copy, and then removes the package and
 certificate. It needs administrator rights and temporarily trusts that
-certificate for the whole computer, so it runs only in GitHub Actions unless you
-pass `-Force`.
+certificate for the whole computer. The script refuses to run outside GitHub
+Actions unless you pass `-Force`.
 
 The Store version behaves slightly differently:
 
@@ -648,32 +670,6 @@ The Store version behaves slightly differently:
   is available.
 - The version in Settings and the tray menu ends with **(Microsoft Store)**.
 
-To publish MD301 Plus in the Microsoft Store:
-
-1. Create a free individual developer account at
-   [storedeveloper.microsoft.com](https://storedeveloper.microsoft.com), then
-   reserve the name **MD301 Plus** in Partner Center.
-2. On the app's **Product identity** page, copy the package identity name,
-   publisher, and publisher display name into the repository variables
-   `STORE_IDENTITY_NAME`, `STORE_PUBLISHER`, and `STORE_PUBLISHER_DISPLAY_NAME`
-   (**Settings > Secrets and variables > Actions > Variables**).
-3. On the **Actions** tab, run the **Build** workflow on `main` and download
-   its `MD301Plus-Store` artifact.
-4. Start a submission, set the price to free, and upload `MD301Plus.msix`.
-   Partner Center asks why the app needs the `runFullTrust` capability; explain
-   that MD301 Plus is a desktop app that listens for the assigned mouse button
-   and sends the chosen keyboard shortcuts.
-5. Complete the Store listing and age rating, and submit the app for
-   certification.
-
-MD301 Plus is published at
-[apps.microsoft.com/detail/9PG3VJDNT81F](https://apps.microsoft.com/detail/9PG3VJDNT81F).
-To publish an update, raise the version as described in
-[Portable download and verification](#portable-download-and-verification),
-download the `MD301Plus-Store` artifact from that build, select **Start update**
-on the app's Partner Center overview, upload the new `MD301Plus.msix` on the
-**Packages** page, and submit it for certification.
-
 ### Portable download and verification
 
 Each release includes `MD301Plus-Portable.zip`, which contains the app and its
@@ -681,21 +677,15 @@ configuration file. Extract it and double-click `MD301Plus.exe`; it runs in the
 notification area until you exit it. Its settings are stored under your local
 app-data folder, separately from the portable files.
 
-The release also includes `MD301Plus-SHA256.txt`. To check a downloaded ZIP in
-PowerShell, run `Get-FileHash .\MD301Plus-Portable.zip -Algorithm SHA256` and
-compare the hash with the matching line in that file. GitHub build provenance
-can also be checked with `gh attestation verify .\MD301Plus-Portable.zip
---repo HugoMSFT/MD301_Plus`. These checks show that the download matches the
+The release also includes `MD301Plus-SHA256.txt`. To check the installer in
+PowerShell, run `Get-FileHash .\MD301Plus-Setup.exe -Algorithm SHA256` and
+compare the hash with the matching line in that file. Use the same command with
+`MD301Plus-Portable.zip` to check the portable download. GitHub build provenance
+can also be checked with `gh attestation verify .\MD301Plus-Setup.exe
+--repo hvbqueiroz/MD301_Plus`. These checks show that the download matches the
 published file and was built by the repository's GitHub Actions workflow; they
 do not certify that software is free of bugs or prevent SmartScreen warnings or
 Smart App Control blocks.
-
-The installer and portable app are not code-signed, so SmartScreen may warn
-about them and Smart App Control may block them. The
-[Microsoft Store version](https://apps.microsoft.com/detail/9PG3VJDNT81F) is
-signed by the Store and avoids both. Another free route to a trusted signature
-for the GitHub downloads is the SignPath Foundation's free open-source code
-signing program.
 
 To publish a release:
 
@@ -706,7 +696,7 @@ To publish a release:
 3. Tag that commit with the matching version and push the tag:
    `git tag v1.0.2` and then `git push origin v1.0.2`.
 
-The workflow builds and tests the app and installer, creates the portable ZIP
-and checksums, and attests the release files' build provenance. It publishes the
-installer, portable ZIP, and checksum file. README download links point to the
-latest release.
+The workflow builds and tests the app, installer, and MSIX, creates the portable
+ZIP and checksums, and attests their build provenance. Each release keeps the
+installer, portable ZIP, versioned MSIX, and checksum file. README download links
+point to the latest release.

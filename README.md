@@ -9,29 +9,21 @@ Free to use. No ads, subscriptions, or in-app purchases.
 
 ## Install
 
-**[Get MD301 Plus from the Microsoft Store](https://apps.microsoft.com/detail/9PG3VJDNT81F)**
-(recommended). It's free, signed by Microsoft, and updates automatically, so
-Windows won't warn about it or block it.
-
-Other options, if you can't use the Store:
-
-- **Installer:** [Download MD301Plus-Setup.exe](https://github.com/HugoMSFT/MD301_Plus/releases/latest/download/MD301Plus-Setup.exe)
+- **Installer:** [Download MD301Plus-Setup.exe](https://github.com/hvbqueiroz/MD301_Plus/releases/latest/download/MD301Plus-Setup.exe)
   and run it.
-- **Run without installing:** [Download MD301Plus-Portable.zip](https://github.com/HugoMSFT/MD301_Plus/releases/latest/download/MD301Plus-Portable.zip),
+- **Run without installing:** [Download MD301Plus-Portable.zip](https://github.com/hvbqueiroz/MD301_Plus/releases/latest/download/MD301Plus-Portable.zip),
   extract it, then double-click `MD301Plus.exe`. It stays in the notification
   area while it is running.
 
 Works on Windows 10 and 11. You don't need administrator rights.
+New versions are distributed through GitHub Releases. To update the installer
+edition, run the newer Setup; your settings are preserved.
 
 The installer and portable downloads are built and tested by GitHub Actions and
 include SHA-256 checksums and build provenance, but they are not code-signed, so
-Windows may warn about them:
-
-- **"Windows protected your PC" (SmartScreen):** select **More info**, then
-  **Run anyway**.
-- **"Smart App Control blocked an app":** use the
-  [Microsoft Store version](https://apps.microsoft.com/detail/9PG3VJDNT81F)
-  instead. [More details](docs/GUIDE.md#smart-app-control-blocked-md301-plus)
+Windows may warn about or block them.
+[Verify your download](docs/GUIDE.md#portable-download-and-verification) or
+[learn what a security block means](docs/GUIDE.md#smart-app-control-blocked-md301-plus).
 
 ## Use
 

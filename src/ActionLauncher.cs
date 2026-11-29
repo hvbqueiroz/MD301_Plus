@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.Threading;
 using System.Windows.Forms;
@@ -57,12 +58,7 @@ namespace MD301Plus
             {
                 try
                 {
-                    if (isolated == null)
-                    {
-                        RingAction.ValidateLaunchTarget(target);
-                        if (!RingAction.IsUriLaunchTarget(target) && !exists(target))
-                            throw new FileNotFoundException("The launch target does not exist: " + target);
-                    }
+                    if (isolated == null) LaunchProcess.ValidateTarget(target, exists);
                     if (!disposed) launch(target);
                 }
                 // This boundary must report failures on the UI thread, not terminate the process from a worker.
@@ -76,6 +72,10 @@ namespace MD301Plus
             if (disposed) return;
             try { context.Post(delegate { if (!disposed) completed(failure); }, null); }
             catch (InvalidOperationException error)
+            {
+                if (!disposed) AppLog.Error("Reporting an application launch", error);
+            }
+            catch (InvalidAsynchronousStateException error)
             {
                 if (!disposed) AppLog.Error("Reporting an application launch", error);
             }

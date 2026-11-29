@@ -111,7 +111,7 @@ namespace MD301Plus
                 matchPercent = value;
             }
             if (matches > 1)
-                throw new IOException("Multiple G305 X SUPERLIGHT mice were found; their battery cannot be identified safely.");
+                throw new IOException("Multiple G305 X SUPERLIGHT mice were found; connect only the one you want to use.");
             identified = matches == 1 && !unresolved;
             if (failure != null)
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
@@ -120,33 +120,38 @@ namespace MD301Plus
             return match;
         }
 
+        private static BatteryRead Identify(SafeFileHandle handle, Stopwatch clock)
+        {
+            byte[] reply;
+            BatteryRead result = Query(handle, clock, Request(0, 0, 0, 5), out reply);
+            if (result != BatteryRead.Ok) return result;
+            byte nameIndex = reply[4];
+            if (nameIndex == 0) return BatteryRead.Missing;
+            result = Query(handle, clock, Request(nameIndex, 0, 0, 0), out reply);
+            if (result != BatteryRead.Ok) return result;
+            int length = reply[4];
+            if (length <= 0 || length > 80) throw new IOException("The Logitech mouse returned an invalid device name.");
+            StringBuilder name = new StringBuilder();
+            for (int offset = 0; offset < length; offset += 16)
+            {
+                result = Query(handle, clock, Request(nameIndex, 1, (byte)offset, 0), out reply);
+                if (result != BatteryRead.Ok) return result;
+                name.Append(Encoding.UTF8.GetString(reply, 4, Math.Min(16, length - offset)));
+            }
+            return IsG305Name(name.ToString().TrimEnd('\0')) ? BatteryRead.Ok : BatteryRead.Missing;
+        }
+
         private static BatteryRead QueryReceiver(string path, out int percent, out bool identified)
         {
             percent = MouseBattery.Unknown;
             identified = false;
-            using (SafeFileHandle handle = MouseBatteryReader.CreateFile(path, 0xC0000000, 3,
-                IntPtr.Zero, 3, 0, IntPtr.Zero))
+            using (SafeFileHandle handle = MouseBatteryReader.CreateFile(path, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
             {
                 if (handle.IsInvalid) return MouseBatteryReader.ClassifyFailure(Marshal.GetLastWin32Error(), false, DeviceName);
                 Stopwatch clock = Stopwatch.StartNew();
                 byte[] reply;
-                BatteryRead result = Query(handle, clock, Request(0, 0, 0, 5), out reply);
+                BatteryRead result = Identify(handle, clock);
                 if (result != BatteryRead.Ok) return result;
-                byte nameIndex = reply[4];
-                if (nameIndex == 0) return BatteryRead.Missing;
-                result = Query(handle, clock, Request(nameIndex, 0, 0, 0), out reply);
-                if (result != BatteryRead.Ok) return result;
-                int length = reply[4];
-                if (length <= 0 || length > 80) throw new IOException("The Logitech mouse returned an invalid device name.");
-                StringBuilder name = new StringBuilder();
-                for (int offset = 0; offset < length; offset += 16)
-                {
-                    result = Query(handle, clock, Request(nameIndex, 1, (byte)offset, 0), out reply);
-                    if (result != BatteryRead.Ok) return result;
-                    name.Append(Encoding.UTF8.GetString(reply, 4, Math.Min(16, length - offset)));
-                }
-                if (!IsG305Name(name.ToString().TrimEnd('\0')))
-                    return BatteryRead.Missing;
                 identified = true;
                 result = Query(handle, clock, Request(0, 0, 0x10, 4), out reply);
                 if (result != BatteryRead.Ok) return result;

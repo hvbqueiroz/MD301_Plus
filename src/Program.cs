@@ -88,13 +88,14 @@ namespace MD301Plus
         private RingSettings settings;
         private RingSettings batteryDisplaySettings;
         private string detectedMouse = RingSettings.MD301;
-        private SettingsForm editor;
+        private volatile SettingsForm editor;
         private TriggerRegistration registration;
         private RingAction pendingAction;
         private IntPtr pendingTarget;
         private bool disposed;
         private bool exiting, exitRequested;
         private bool pausedForSetup;
+        private bool mouseRearmDeferred;
         internal TriggerBinding ActiveBinding { get { return registration == null ? null : registration.Binding; } }
         internal bool IsSettingsOpen { get { return editor != null && !editor.IsDisposed && editor.Visible; } }
         internal string TrayToolTip { get { return tray.Text; } }
@@ -106,11 +107,11 @@ namespace MD301Plus
         {
         }
 
-        internal RingApplication(bool openSettings, bool openPreview, SettingsStore store, string settingsRequestName)
+        internal RingApplication(bool openSettings, bool openPreview, SettingsStore store, string settingsRequestName,
+            RingSettings loadedSettings = null, bool firstRun = false)
         {
             this.store = store;
-            bool firstRun = !File.Exists(store.FilePath);
-            settings = store.Load();
+            settings = loadedSettings ?? store.Load(out firstRun);
             if (firstRun) store.Save(settings);
             launcher = new ActionLauncher(delegate(Exception error)
             {
@@ -123,6 +124,7 @@ namespace MD301Plus
             icon = CreateIcon();
             ring = new RingForm { Icon = icon };
             ring.ActionChosen += ChooseAction;
+            ring.CaptureClosed += FinishDeferredMouseRearm;
             battery = new MouseBattery();
             battery.Changed += ShowBattery;
             logitechBattery = new MouseBattery(LogitechBatteryReader.Read, true, retainStale: false, device: "G305 X SUPERLIGHT");
@@ -151,8 +153,8 @@ namespace MD301Plus
                 ContextMenuStrip = trayMenu, Visible = true
             };
             tray.DoubleClick += delegate { ShowSettings(); };
-            settingsRequests = new SettingsRequestWindow(settingsRequestName, ShowSettings);
-            lifetime = new LifetimeWindow(settingsRequestName + ".Lifetime", ExitThread);
+            settingsRequests = new SettingsRequestWindow(settingsRequestName, ShowSettings, accepting: CanOpenSettings);
+            lifetime = new LifetimeWindow(settingsRequestName + ".Lifetime", BeginExit, RestoreMouseAfterTransition, InvalidateMouseGestures);
             if (firstRun || openSettings || registrationError != null) ShowSettings();
             if (registrationError != null)
             {
@@ -170,16 +172,32 @@ namespace MD301Plus
             exiting = true;
             try
             {
+                if (editor != null && editor.HasActiveDialog)
+                {
+                    Notify("Settings dialog open", "Close the dialog, then choose Exit again.", ToolTipIcon.Info);
+                    return;
+                }
                 if (editor != null && !editor.IsDisposed && !editor.CloseForExit()) return;
-                exitRequested = true;
-                ExitThread();
+                BeginExit();
             }
             finally { exiting = false; }
         }
 
+        private void BeginExit()
+        {
+            if (exitRequested) return;
+            exitRequested = true;
+            ExitThread();
+        }
+
+        private bool CanOpenSettings()
+        {
+            return !disposed && !exitRequested && !exiting;
+        }
+
         internal void ToggleRing()
         {
-            if (editor != null && (editor.IsCapturingButton || editor.IsDragging || editor.HasModalEditor)) return;
+            if (SettingsInputBusy()) return;
             if (ring.Visible)
             {
                 // A second trigger right after opening is a bounced or repeated press, not a request to close.
@@ -246,6 +264,7 @@ namespace MD301Plus
 
         private void ShowPreview(RingSettings draft)
         {
+            if (SettingsInputBusy()) return;
             CancelPending();
             battery.Refresh();
             logitechBattery.Refresh();
@@ -262,13 +281,21 @@ namespace MD301Plus
             catch (InvalidOperationException ex) { ReportActionError("Cannot show preview", ex); }
         }
 
+        private bool SettingsInputBusy()
+        {
+            return editor != null && !editor.IsDisposed && (editor.HasActiveDialog || editor.IsDragging);
+        }
+
         private void ShowSettings()
         {
+            if (!CanOpenSettings()) return;
             CancelPending();
             ring.CloseMenu();
             if (editor == null || editor.IsDisposed)
             {
                 editor = new SettingsForm(settings, ApplySettings, ShowPreview, PauseTriggerForSetup, ResumeSavedTrigger, pausedForSetup);
+                editor.ButtonCaptureClosed += FinishDeferredMouseRearm;
+                editor.ResumeOnCloseFailed += delegate(Exception error) { ReportActionError("Cannot resume the saved ring", error); };
                 editor.Icon = icon;
                 editor.SetBatteryReading(battery.Reading, logitechBattery.Reading);
                 editor.SelectDetectedMouse(detectedMouse);
@@ -319,6 +346,7 @@ namespace MD301Plus
             if (editor != null) editor.SetSetupPaused(false);
             tray.Text = AppInfo.TrayText(newTrigger.Description);
             if (changed && previous != null) previous.Dispose();
+            if (!changed && !preparedMouse) RearmSavedMouse();
         }
 
         internal void PauseTriggerForSetup()
@@ -335,12 +363,70 @@ namespace MD301Plus
 
         internal void ResumeSavedTrigger()
         {
-            if (registration != null) return;
-            registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing, settings.HorizontalScroll);
+            if (registration != null)
+            {
+                if (!registration.UsesMouse) return;
+                if (registration.HasRunningMouse)
+                {
+                    RearmSavedMouse();
+                    return;
+                }
+                registration.PrepareMouse();
+            }
+            else registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing, settings.HorizontalScroll);
             pausedForSetup = false;
             resumeMenu.Enabled = false;
-            if (editor != null) editor.SetSetupPaused(false);
+            if (editor != null) editor.NotifyTriggerResumed();
             tray.Text = AppInfo.TrayText(registration.Binding.Description);
+        }
+
+        private void RearmSavedMouse()
+        {
+            mouseRearmDeferred = false;
+            if (disposed || exitRequested || registration == null || !registration.UsesMouse) return;
+            if (HasPriorityMouseCapture()) { mouseRearmDeferred = true; return; }
+            TriggerRegistration current = registration;
+            Action<Exception, bool> completed = delegate(Exception error, bool deferred)
+            {
+                if (disposed || exitRequested || registration != current) return;
+                if (deferred)
+                {
+                    if (HasPriorityMouseCapture()) mouseRearmDeferred = true;
+                    else RearmSavedMouse();
+                    return;
+                }
+                resumeMenu.Enabled = error != null;
+                if (error != null) ReportActionError("Cannot refresh mouse input", error);
+            };
+            try
+            {
+                current.RearmMouse(completed, HasPriorityMouseCapture);
+            }
+            catch (ExternalException error) { completed(error, false); }
+            catch (InvalidOperationException error) { completed(error, false); }
+            catch (InvalidAsynchronousStateException error) { completed(error, false); }
+        }
+
+        private bool HasPriorityMouseCapture()
+        {
+            SettingsForm current = editor;
+            return ring.HasCapture || (current != null && current.IsCapturingButton);
+        }
+
+        private void FinishDeferredMouseRearm()
+        {
+            if (mouseRearmDeferred) RearmSavedMouse();
+        }
+
+        private void InvalidateMouseGestures()
+        {
+            if (!disposed && !exitRequested && registration != null) registration.InvalidateMouseGestures();
+        }
+
+        private void RestoreMouseAfterTransition()
+        {
+            InvalidateMouseGestures();
+            RearmSavedMouse();
         }
 
         private void ChooseAction(RingAction action, IntPtr target, bool preview)
@@ -465,6 +551,7 @@ namespace MD301Plus
         private static int Main(string[] args)
         {
             if (args.Length == 2 && args[0] == LaunchProcess.HelperArgument) return LaunchProcess.RunHelper(args[1]);
+            InstallFailureHandlers();
             bool openSettings = false, openPreview = false, startup = false;
             foreach (string arg in args)
             {
@@ -480,66 +567,126 @@ namespace MD301Plus
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             bool created;
-            using (Mutex mutex = new Mutex(true, @"Local\MD301Plus", out created))
+            Mutex instance;
+            try { instance = new Mutex(true, @"Local\MD301Plus", out created); }
+            catch (UnauthorizedAccessException error)
+            {
+                AppLog.ShowError(null, "Cannot open the application lock", new InvalidOperationException(
+                    "Another copy may be running as administrator. Exit it from the notification area and try again.", error));
+                return 1;
+            }
+            using (Mutex mutex = instance)
             {
                 if (!created)
                 {
                     // A sign-in launch must not open Settings over an already running copy.
-                    if (startup) return 0;
-                    string runningIdentity;
-                    if (!RequestSettingsFromRunningInstance(out runningIdentity))
-                        MessageBox.Show("MD301 Plus is already running. Right-click its mouse icon in the notification area to open Settings.",
-                            "MD301 Plus");
-                    else if (!string.Equals(runningIdentity, AppInfo.InstanceIdentity, StringComparison.OrdinalIgnoreCase))
-                        MessageBox.Show("Settings opened in the already-running copy, not the copy you just launched.\r\n\r\nRunning:\r\n" +
-                            (runningIdentity ?? "Version and build unavailable (older running copy).") + "\r\n\r\nRequested:\r\n" +
-                            AppInfo.InstanceIdentity + "\r\n\r\nTo switch copies, exit MD301 Plus from its tray menu, then open the intended installation.",
-                            "MD301 Plus - another copy is running", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return 0;
+                    if (startup)
+                    {
+                        if (!TryAcquireMutex(mutex)) return 0;
+                    }
+                    else
+                    {
+                        string runningIdentity;
+                        bool acquired;
+                        bool requested = RequestSettingsOrAcquire(mutex, SettingsRequestWindow.DefaultName, out acquired, out runningIdentity);
+                        if (!acquired)
+                        {
+                            if (!requested)
+                                MessageBox.Show("The running copy did not respond. Open Settings from the notification area or try again.",
+                                    "MD301 Plus");
+                            else if (!string.Equals(runningIdentity, AppInfo.InstanceIdentity, StringComparison.OrdinalIgnoreCase))
+                                MessageBox.Show("Settings opened in the already-running copy, not the copy you just launched.\r\n\r\nRunning:\r\n" +
+                                    (runningIdentity ?? "Version and build unavailable (older running copy).") + "\r\n\r\nRequested:\r\n" +
+                                    AppInfo.InstanceIdentity + "\r\n\r\nTo switch copies, exit MD301 Plus from its tray menu, then open the intended installation.",
+                                    "MD301 Plus - another copy is running", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return 0;
+                        }
+                    }
                 }
+                string failureOperation = "Cannot start";
                 try
                 {
                     SettingsStore store = new SettingsStore(Path.Combine(AppLog.DirectoryPath, "settings.json"));
                     bool recovered = false;
                     string preservedFile = null;
-                    try { store.Load(); }
-                    catch (SettingsException error)
+                    RingSettings loaded;
+                    bool firstRun;
+                    while (true)
                     {
-                        using (SettingsRecoveryForm recovery = new SettingsRecoveryForm(store, error))
-                        using (SettingsRequestWindow requests = new SettingsRequestWindow(SettingsRequestWindow.DefaultName, delegate
+                        try { loaded = store.Load(out firstRun); break; }
+                        catch (SettingsException error)
                         {
-                            if (recovery.WindowState == FormWindowState.Minimized) recovery.WindowState = FormWindowState.Normal;
-                            recovery.Activate();
-                        }))
-                        {
-                            if (recovery.ShowDialog() != DialogResult.OK) return 1;
-                            recovered = true;
-                            preservedFile = recovery.PreservedFile;
+                            using (SettingsRecoveryForm recovery = new SettingsRecoveryForm(store, error))
+                            using (SettingsRequestWindow requests = new SettingsRequestWindow(SettingsRequestWindow.DefaultName, delegate
+                            {
+                                if (recovery.WindowState == FormWindowState.Minimized) recovery.WindowState = FormWindowState.Normal;
+                                recovery.Activate();
+                            }))
+                            {
+                                if (recovery.ShowDialog() != DialogResult.OK) return 1;
+                                recovered = true;
+                                preservedFile = recovery.PreservedFile;
+                            }
+                            openSettings = true;
                         }
-                        openSettings = true;
+                        catch (IOException error)
+                        {
+                            if (!RetrySettingsRead(error)) return 1;
+                        }
+                        catch (UnauthorizedAccessException error)
+                        {
+                            if (!RetrySettingsRead(error)) return 1;
+                        }
                     }
-                    using (RingApplication context = new RingApplication(openSettings, openPreview, store, SettingsRequestWindow.DefaultName))
+                    using (RingApplication context = new RingApplication(openSettings, openPreview, store,
+                        SettingsRequestWindow.DefaultName, loaded, firstRun))
                     {
                         if (recovered) context.ShowRecoveryNotice(preservedFile);
+                        failureOperation = "Unexpected application failure";
                         Application.Run(context);
                     }
                     return 0;
                 }
-                catch (SettingsException ex) { AppLog.ShowError(null, "Cannot start", ex); return 1; }
-                catch (IOException ex) { AppLog.ShowError(null, "Cannot start", ex); return 1; }
-                catch (UnauthorizedAccessException ex) { AppLog.ShowError(null, "Cannot start", ex); return 1; }
-                catch (ExternalException ex) { AppLog.ShowError(null, "Cannot start", ex); return 1; }
+                catch (SettingsException ex) { AppLog.ShowError(null, failureOperation, ex); return 1; }
+                catch (IOException ex) { AppLog.ShowError(null, failureOperation, ex); return 1; }
+                catch (UnauthorizedAccessException ex) { AppLog.ShowError(null, failureOperation, ex); return 1; }
+                catch (ExternalException ex) { AppLog.ShowError(null, failureOperation, ex); return 1; }
                 finally { mutex.ReleaseMutex(); }
             }
         }
 
-        private static bool RequestSettingsFromRunningInstance(out string runningIdentity)
+        internal static void InstallFailureHandlers()
+        {
+            AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs error)
+            {
+                Exception failure = error.ExceptionObject as Exception;
+                if (failure != null) AppLog.Error("Unexpected application failure", failure);
+            };
+            // Don't continue on any WinForms message loop after an unhandled callback failure.
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException, false);
+        }
+
+        private static bool RetrySettingsRead(Exception error)
+        {
+            string diagnostic = AppLog.Error("Cannot read settings at startup", error);
+            return MessageBox.Show(error.Message + "\r\n\r\n" + diagnostic, "MD301 Plus - Cannot read settings",
+                MessageBoxButtons.RetryCancel, MessageBoxIcon.Error) == DialogResult.Retry;
+        }
+
+        private static bool TryAcquireMutex(Mutex mutex)
+        {
+            try { return mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { return true; }
+        }
+
+        internal static bool RequestSettingsOrAcquire(Mutex mutex, string requestName, out bool acquired, out string runningIdentity)
         {
             runningIdentity = null;
-            // The running instance may still be starting (for example at sign-in), so retry briefly.
-            for (int attempt = 0; attempt < 20; attempt++)
+            Stopwatch wait = Stopwatch.StartNew();
+            // A second launch may overlap either startup or shutdown.
+            while (!(acquired = TryAcquireMutex(mutex)) && wait.ElapsedMilliseconds < 2000)
             {
-                if (SettingsRequestWindow.Send(SettingsRequestWindow.DefaultName, out runningIdentity)) return true;
+                if (SettingsRequestWindow.Send(requestName, 250, out runningIdentity)) return true;
                 Thread.Sleep(100);
             }
             return false;

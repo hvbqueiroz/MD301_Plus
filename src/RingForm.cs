@@ -157,7 +157,7 @@ namespace MD301Plus
         private readonly ToolTip batteryTip = new ToolTip { InitialDelay = 350, AutoPopDelay = 10000 };
         private RingGeometry geometry;
         private RingSettings settings;
-        private MenuInputCapture capture;
+        private volatile MenuInputCapture capture;
         private IntPtr source;
         private int hovered = -1;
         private int battery = MouseBattery.Unknown;
@@ -167,6 +167,8 @@ namespace MD301Plus
         private bool mediaActive;
         private int generation;
         internal event Action<RingAction, IntPtr, bool> ActionChosen;
+        internal event Action CaptureClosed;
+        internal bool HasCapture { get { return capture != null; } }
 
         internal int BatteryPercent
         {
@@ -178,8 +180,11 @@ namespace MD301Plus
                 batteryStatus = null;
                 batteryCurrent = true;
                 AccessibleDescription = Description;
-                batteryTip.SetToolTip(this, "");
-                if (Visible) Invalidate();
+                if (Visible)
+                {
+                    UpdateToolTip(Cursor.Position);
+                    Invalidate();
+                }
             }
         }
 
@@ -192,8 +197,11 @@ namespace MD301Plus
                 battery = value == null ? MouseBattery.Unknown : value.Percent;
                 batteryCurrent = value == null || value.IsCurrent;
                 AccessibleDescription = Description;
-                if (batteryTip.GetToolTip(this).Length > 0) batteryTip.SetToolTip(this, value == null ? "" : value.Description);
-                if (Visible) Invalidate();
+                if (Visible)
+                {
+                    UpdateToolTip(Cursor.Position);
+                    Invalidate();
+                }
             }
         }
 
@@ -203,7 +211,7 @@ namespace MD301Plus
             if (current == batteryCurrent) return;
             batteryCurrent = current;
             AccessibleDescription = Description;
-            if (batteryTip.GetToolTip(this).Length > 0) batteryTip.SetToolTip(this, batteryStatus.Description);
+            UpdateToolTip(Cursor.Position);
             Invalidate();
         }
 
@@ -246,7 +254,7 @@ namespace MD301Plus
 
         protected override AccessibleObject CreateAccessibilityInstance()
         {
-            return new ActionAccessibility(this, 8,
+            return new ActionAccessibility(this, RingGeometry.ActionCount,
                 delegate(int index) { return settings == null ? "Position " + (index + 1) : settings.Actions[index].Label; },
                 delegate(int index) { return geometry == null ? Rectangle.Empty : Rectangle.Round(geometry.Bubble(index)); },
                 CompleteSelection);
@@ -276,16 +284,18 @@ namespace MD301Plus
             {
                 int position = unchecked((int)message.LParam.ToInt64());
                 Point client = new Point(unchecked((short)(position & 0xFFFF)), unchecked((short)((position >> 16) & 0xFFFF)));
-                if (kind == 0x0200)
-                {
-                    string tip = batteryStatus != null && geometry.IsOnBatteryGauge(PointToScreen(client)) ?
-                        batteryStatus.Description : "";
-                    if (batteryTip.GetToolTip(this) != tip) batteryTip.SetToolTip(this, tip);
-                }
+                if (kind == 0x0200) UpdateToolTip(PointToScreen(client));
                 capture.WindowMouse(kind, PointToScreen(client));
                 if (kind != 0x0200) return;
             }
             base.WndProc(ref message);
+        }
+
+        private void UpdateToolTip(Point screen)
+        {
+            if (geometry == null) return;
+            string tip = batteryStatus != null && geometry.IsOnBatteryGauge(screen) ? batteryStatus.Description : "";
+            if (batteryTip.GetToolTip(this) != tip) batteryTip.SetToolTip(this, tip);
         }
 
         internal void ShowMenu(RingSettings next, IntPtr target, bool isPreview, TriggerBinding activeTrigger = null,
@@ -405,11 +415,18 @@ namespace MD301Plus
         {
             unchecked { generation++; }
             focusTimer.Stop();
-            if (IsHandleCreated) batteryTip.Hide(this);
+            if (IsHandleCreated)
+            {
+                batteryTip.Hide(this);
+                batteryTip.SetToolTip(this, "");
+            }
             Hide();
             MenuInputCapture previous = capture;
+            if (previous == null) return;
+            previous.Dispose();
             capture = null;
-            if (previous != null) previous.Dispose();
+            Action closed = CaptureClosed;
+            if (closed != null) closed();
         }
 
         protected override void OnPaint(PaintEventArgs e)

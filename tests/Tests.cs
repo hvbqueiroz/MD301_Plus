@@ -69,9 +69,24 @@ namespace MD301Plus.Tests
             if (args.Length == 2 && args[0] == LaunchProcess.HelperArgument) return LaunchProcess.RunHelper(args[1]);
             if (args.Length == 2 && args[0] == "--instance-process-probe")
             {
-                using (SettingsRequestWindow window = new SettingsRequestWindow(args[1], Application.ExitThread))
+                using (SettingsRequestWindow window = new SettingsRequestWindow(args[1], delegate
+                {
+                    Thread.Sleep(1250);
+                    Application.ExitThread();
+                }))
                     Application.Run();
                 return 0;
+            }
+            if (args.Length == 2 && args[0] == "--ui-failure-probe")
+            {
+                AppLog.FilePath = args[1];
+                Program.InstallFailureHandlers();
+                bool main = PropagatesUiFailure(), worker = false;
+                Thread thread = new Thread(delegate() { worker = PropagatesUiFailure(); });
+                thread.IsBackground = true;
+                thread.SetApartmentState(ApartmentState.STA);
+                thread.Start();
+                return thread.Join(3000) && main && worker ? 0 : 1;
             }
             if (args.Length == 2 && args[0] == "--launch-process-probe")
             {
@@ -106,6 +121,7 @@ namespace MD301Plus.Tests
             if (args.Length == 2 && args[0] == "--launch-parent-probe")
             {
                 string target = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(args[1]));
+                AppLog.FilePath = target + ".log";
                 ActionLauncher launcher = new ActionLauncher(new LaunchProcess(30000, "--launch-process-probe"), delegate { });
                 launcher.Open(target);
                 Stopwatch wait = Stopwatch.StartNew();
@@ -523,6 +539,7 @@ namespace MD301Plus.Tests
             TestHorizontalScroll();
             TestHorizontalScrollBacklog();
             TestHorizontalScrollTargetChange();
+            TestHorizontalScrollSessionChange();
             TestNativeHorizontalScroll();
         }
 
@@ -610,6 +627,42 @@ namespace MD301Plus.Tests
                 Check(events.Length == 2 && events[0].Flags == 0x1000 && events[0].MouseData == 120 &&
                     events[1].Flags == 0x1000 && events[1].MouseData == 60,
                     "Queued scroll and navigation for the old window are discarded, not redirected or merged");
+            }
+        }
+
+        private static void TestHorizontalScrollSessionChange()
+        {
+            int owner = Thread.CurrentThread.ManagedThreadId;
+            var sent = new System.Collections.Concurrent.ConcurrentQueue<uint>();
+            using (ManualResetEventSlim invalidated = new ManualResetEventSlim())
+            {
+                MouseButtonListener active = null;
+                using (MouseButtonListener listener = new MouseButtonListener(MouseButtonTrigger.None, delegate { }, false,
+                    delegate(uint count, Native.Input[] inputs, int size)
+                    {
+                        foreach (Native.Input input in inputs) sent.Enqueue(input.Data.Mouse.MouseData);
+                        return count;
+                    }, delegate
+                    {
+                        if (Thread.CurrentThread.ManagedThreadId != owner && !invalidated.IsSet)
+                        {
+                            active.InvalidateGestures();
+                            invalidated.Set();
+                        }
+                        return default(MouseButtonListener.MouseInputTarget);
+                    }))
+                {
+                    active = listener;
+                    listener.HorizontalScroll = true;
+                    const uint back = 1u << 16;
+                    listener.ProcessMouseEvent(0x020B, back);
+                    listener.ProcessMouseEvent(0x020A, 120u << 16);
+                    Check(invalidated.Wait(1500), "Session changes while the sender resolves the target window");
+                    listener.ProcessMouseEvent(0x020B, back);
+                    listener.ProcessMouseEvent(0x020A, 60u << 16);
+                    PumpUntil(delegate { return sent.Contains(60u); }, "Input after the session change is delivered");
+                    Check(sent.ToArray().SequenceEqual(new uint[] { 60 }), "Input from before the session change is not sent");
+                }
             }
         }
 
@@ -1025,11 +1078,6 @@ namespace MD301Plus.Tests
                 }
             }
 
-            int live;
-            BatteryRead device = MouseBatteryReader.Read(out live);
-            Console.WriteLine("INFO: MD301 receiver " + (device == BatteryRead.Missing ? "not found" :
-                device == BatteryRead.Asleep ? "found, mouse asleep" : "reports " + live + "% battery"));
-            if (device == BatteryRead.Ok) Check(live >= 0 && live <= 100, "A live MD301 reports a valid percentage");
             Console.WriteLine("PASS: read-only MD301 battery protocol, background monitor and circular gauge");
         }
 
@@ -1362,6 +1410,16 @@ namespace MD301Plus.Tests
                 editor.Size = new Size(440, 440);
                 RingAction media = RingSettings.Preset("Media")[0];
                 DataObject payload = drag.Begin(media, -1);
+                Rectangle bubble = editor.AccessibilityObject.GetChild(2).Bounds;
+                DragEventArgs hover = new DragEventArgs(payload, 0, bubble.Left + bubble.Width / 2,
+                    bubble.Top + bubble.Height / 2, DragDropEffects.Copy, DragDropEffects.None);
+                int invalidations = 0;
+                editor.Invalidated += delegate { invalidations++; };
+                MethodInfo dragOver = typeof(RingEditorControl).GetMethod("OnDragOver", BindingFlags.Instance | BindingFlags.NonPublic);
+                dragOver.Invoke(editor, new object[] { hover });
+                dragOver.Invoke(editor, new object[] { hover });
+                Check(hover.Effect == DragDropEffects.Copy && invalidations == 1,
+                    "Repeated drag-over events over the same target invalidate the ring only once");
                 Check(editor.DropOnSlot(2, payload), "Drop an action from the palette onto a chosen ring position");
                 Check(editor.ActionAt(2).Command == "MediaPlayPause" && editor.CopyActions().Count == 8,
                     "A drop replaces only the target and preserves eight positions");
@@ -1567,6 +1625,13 @@ namespace MD301Plus.Tests
                 ClickWithoutHook(ring, new Point(ring.Width / 2, ring.Height / 2));
                 PumpUntil(delegate { return !ring.Visible; }, "A bypassed click on the hub closes the ring");
                 Check(chosen == null, "A bypassed click on the hub never executes an action");
+                defaults.MouseModel = RingSettings.G305X;
+                ring.ShowMenu(defaults, IntPtr.Zero, false);
+                Check(ring.AccessibilityObject.GetChildCount() == RingGeometry.ActionCount,
+                    "The live G305 ring exposes only the eight configured actions");
+                ClickWithoutHook(ring, new Point(ring.Width / 2, ring.Height / 2));
+                PumpUntil(delegate { return !ring.Visible; }, "Clicking the live G305 ring center dismisses it");
+                Check(chosen == null, "The G305 ring center does not execute an action");
                 using (HotkeyWindow background = new HotkeyWindow())
                 {
                     ring.ShowMenu(RingSettings.CreateDefault(), background.Handle, true);
@@ -1857,7 +1922,8 @@ namespace MD301Plus.Tests
                     Check(application.IsRingOpen, "The trigger opens the action ring");
                     application.ToggleRing();
                     Check(application.IsRingOpen, "A bounced trigger right after opening does not close the ring");
-                    Pump(RingApplication.RepeatTriggerMilliseconds + 50);
+                    // This checks the trigger debounce, not automatic dismissal on a foreground change.
+                    Thread.Sleep(RingApplication.RepeatTriggerMilliseconds + 50);
                     application.ToggleRing();
                     Check(!application.IsRingOpen, "A later trigger closes the ring");
                     Check(File.ReadAllText(AppLog.FilePath).Contains("Ignored a repeated trigger"), "A bounced trigger is recorded in the log");
@@ -1877,6 +1943,69 @@ namespace MD301Plus.Tests
                 application.ApplySettings(scroll);
                 Check(registration.IsActive && store.Load().HorizontalScroll,
                     "Saving the same keyboard binding repairs the mouse listener without registering the hotkey again");
+                FieldInfo mouseField = typeof(TriggerRegistration).GetField("mouse", privateInstance);
+                MouseButtonListener stillRunning = (MouseButtonListener)mouseField.GetValue(registration);
+                FieldInfo hookField = typeof(MouseButtonListener).GetField("hook", privateInstance);
+                FieldInfo rearmingField = typeof(MouseButtonListener).GetField("rearming", privateInstance);
+                IntPtr hook = (IntPtr)hookField.GetValue(stillRunning);
+                application.ApplySettings(scroll);
+                PumpUntil(delegate { return !(bool)rearmingField.GetValue(stillRunning) && (IntPtr)hookField.GetValue(stillRunning) != hook; },
+                    "Saving also reinstalls the hook of a live mouse listener");
+                IntPtr lifetime = Native.FindWindowEx(IntPtr.Zero, IntPtr.Zero, null, requestName + ".Lifetime");
+                foreach (int resume in new[] { LifetimeWindow.AutomaticResume, LifetimeWindow.InteractiveResume })
+                {
+                    hook = (IntPtr)hookField.GetValue(stillRunning);
+                    SendMessage(lifetime, LifetimeWindow.PowerMessage, new IntPtr(resume), IntPtr.Zero);
+                    PumpUntil(delegate { return !(bool)rearmingField.GetValue(stillRunning) && (IntPtr)hookField.GetValue(stillRunning) != hook; },
+                        "Windows wake reinstalls the hook for power notification " + resume);
+                }
+                hook = (IntPtr)hookField.GetValue(stillRunning);
+                SendMessage(lifetime, LifetimeWindow.SessionMessage, new IntPtr(LifetimeWindow.SessionLock), IntPtr.Zero);
+                Application.DoEvents();
+                Check(!(bool)rearmingField.GetValue(stillRunning) && (IntPtr)hookField.GetValue(stillRunning) == hook,
+                    "Locking Windows does not rearm the hook");
+                foreach (int session in new[] { LifetimeWindow.SessionUnlock, LifetimeWindow.ConsoleConnect, LifetimeWindow.RemoteConnect })
+                {
+                    hook = (IntPtr)hookField.GetValue(stillRunning);
+                    SendMessage(lifetime, LifetimeWindow.SessionMessage, new IntPtr(session), IntPtr.Zero);
+                    PumpUntil(delegate { return !(bool)rearmingField.GetValue(stillRunning) && (IntPtr)hookField.GetValue(stillRunning) != hook; },
+                        "Windows reinstalls the hook for session notification " + session);
+                }
+                RingForm overlay = (RingForm)typeof(RingApplication).GetField("ring", privateInstance).GetValue(application);
+                application.TrayMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Preview ring").PerformClick();
+                Check(overlay.Visible, "The preview holds an active menu capture");
+                hook = (IntPtr)hookField.GetValue(stillRunning);
+                SendMessage(lifetime, LifetimeWindow.SessionMessage, new IntPtr(LifetimeWindow.SessionUnlock), IntPtr.Zero);
+                Application.DoEvents();
+                Check(!(bool)rearmingField.GetValue(stillRunning) && (IntPtr)hookField.GetValue(stillRunning) == hook,
+                    "Session recovery does not displace an open menu's hook");
+                overlay.CloseMenu();
+                PumpUntil(delegate { return !(bool)rearmingField.GetValue(stillRunning) && (IntPtr)hookField.GetValue(stillRunning) != hook; },
+                    "Closing the menu completes the deferred mouse rearm");
+                application.TrayMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Settings...").PerformClick();
+                SettingsForm inputEditor = Application.OpenForms.OfType<SettingsForm>().Single();
+                hook = (IntPtr)hookField.GetValue(stillRunning);
+                bool captureKeptPriority = false;
+                using (System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 20 })
+                {
+                    timer.Tick += delegate
+                    {
+                        ButtonCaptureForm detecting = Application.OpenForms.OfType<ButtonCaptureForm>().FirstOrDefault();
+                        if (detecting == null) return;
+                        timer.Stop();
+                        SendMessage(lifetime, LifetimeWindow.SessionMessage, new IntPtr(LifetimeWindow.SessionUnlock), IntPtr.Zero);
+                        captureKeptPriority = !(bool)rearmingField.GetValue(stillRunning) && (IntPtr)hookField.GetValue(stillRunning) == hook;
+                        detecting.Close();
+                    };
+                    timer.Start();
+                    inputEditor.CaptureButton();
+                }
+                Check(captureKeptPriority, "Session recovery leaves the button-detection dialog ahead of the persistent hook");
+                PumpUntil(delegate { return !(bool)rearmingField.GetValue(stillRunning) && (IntPtr)hookField.GetValue(stillRunning) != hook; },
+                    "Closing button detection completes the deferred mouse rearm");
+                inputEditor.Close();
+                Check(mouseField.GetValue(registration) == stillRunning && registration.IsActive,
+                    "Rearming the native hook keeps the same listener and an active registration");
                 Throws<Win32Exception>(delegate { probe.Register(oldTrigger); }, "Hotkey remains registered after mouse recovery");
                 ((MouseButtonListener)typeof(TriggerRegistration).GetField("mouse", privateInstance)
                     .GetValue(registration)).Dispose();
@@ -1993,6 +2122,9 @@ namespace MD301Plus.Tests
                     Check(exits == 0, "A canceled shutdown leaves the app running");
                     SendMessage(window, endMessage, new IntPtr(1), new IntPtr(1));
                     Check(exits == 1, "Confirmed Windows shutdown requests exit the application context");
+                    string runningIdentity;
+                    Check(!SettingsRequestWindow.Send(name, 250, out runningIdentity) && !application.IsSettingsOpen,
+                        "A closing instance rejects another launch until its mutex can be acquired");
                     SendMessage(window, endMessage, new IntPtr(1), new IntPtr(1));
                     Check(exits == 1, "Repeated shutdown notifications are idempotent");
                 }
@@ -2007,10 +2139,14 @@ namespace MD301Plus.Tests
                 application.ThreadExit += delegate { exits++; };
                 SettingsForm form = Application.OpenForms.OfType<SettingsForm>().Single();
                 ToolStripItem exit = application.TrayMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Exit");
+                ToolStripItem preview = application.TrayMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Preview ring");
+                bool previewOpened = false;
                 using (Form dialog = new Form())
                 {
                     dialog.Shown += delegate
                     {
+                        preview.PerformClick();
+                        previewOpened = application.IsRingOpen;
                         exit.PerformClick();
                         dialog.Close();
                     };
@@ -2018,6 +2154,7 @@ namespace MD301Plus.Tests
                 }
                 Check(exits == 0 && application.IsSettingsOpen && form.IsSetupPaused,
                     "Tray Exit does not close Settings under a modal editor");
+                Check(!previewOpened, "Tray Preview does not take input from a modal editor");
                 FormClosingEventHandler cancel = delegate(object sender, FormClosingEventArgs e) { e.Cancel = true; };
                 form.FormClosing += cancel;
                 exit.PerformClick();
@@ -2058,9 +2195,21 @@ namespace MD301Plus.Tests
                     Check(!application.IsSettingsOpen && application.ActiveBinding == null && resume.Enabled,
                         "Settings can close while the startup conflict persists without dropping the retry option");
                     conflict.Dispose();
+                    application.TrayMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Settings...").PerformClick();
                     resume.PerformClick();
                     Check(application.ActiveBinding != null && !resume.Enabled,
                         "The saved trigger can be restored after the conflict clears");
+                    form = Application.OpenForms.OfType<SettingsForm>().Single();
+                    Check(form.Controls.Find("EditorStatus", true)[0].Text == "Saved ring resumed.",
+                        "Resuming the trigger updates the open Settings status");
+                    application.PauseTriggerForSetup();
+                    using (HotkeyWindow setupConflict = new HotkeyWindow())
+                    {
+                        setupConflict.Register(KeyboardShortcut.Parse(store.Load().Trigger, true));
+                        form.Close();
+                        Check(!application.IsSettingsOpen && application.ActiveBinding == null && resume.Enabled,
+                            "Settings also closes if a conflict appears during an explicit setup pause");
+                    }
                 }
             }
         }

@@ -11,6 +11,7 @@ namespace MD301Plus
     internal sealed class LaunchProcess : IDisposable
     {
         internal const string HelperArgument = "--launch-helper";
+        internal const string StartupSettingsTarget = "ms-settings:startupapps";
         private readonly object gate = new object();
         private readonly int timeoutMs;
         private readonly string argument;
@@ -174,9 +175,7 @@ namespace MD301Plus
                 if (encodedTarget == null || encodedTarget.Length > 8192)
                     throw new SettingsException("The launch helper received an invalid target.");
                 string target = Encoding.UTF8.GetString(Convert.FromBase64String(encodedTarget));
-                RingAction.ValidateLaunchTarget(target);
-                if (!RingAction.IsUriLaunchTarget(target) && !File.Exists(target) && !Directory.Exists(target))
-                    throw new FileNotFoundException("The launch target does not exist: " + target, target);
+                ValidateTarget(target, delegate(string path) { return File.Exists(path) || Directory.Exists(path); });
                 ShellLauncher.Open(target);
                 Console.WriteLine("OK");
                 return 0;
@@ -189,6 +188,14 @@ namespace MD301Plus
                 Console.WriteLine(kind + "|" + Convert.ToBase64String(Encoding.UTF8.GetBytes(error.Message)));
                 return 1;
             }
+        }
+
+        internal static void ValidateTarget(string target, Func<string, bool> exists)
+        {
+            if (target == StartupSettingsTarget) return;
+            RingAction.ValidateLaunchTarget(target);
+            if (!RingAction.IsUriLaunchTarget(target) && !exists(target))
+                throw new FileNotFoundException("The launch target does not exist: " + target, target);
         }
 
         private static void ReadResult(string result, string target, int exitCode)
