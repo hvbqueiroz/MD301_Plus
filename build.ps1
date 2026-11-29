@@ -10,10 +10,16 @@ param(
     [string]$PackagePublisher,
     [string]$PackagePublisherDisplayName,
     [ValidateSet('All', 'Reliability')]
-    [string]$TestScope = 'All'
+    [string]$TestScope = 'All',
+    [string]$InnoSetupSignCommand
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PSBoundParameters.ContainsKey('InnoSetupSignCommand') -and
+    (-not $Installer -or $InnoSetupSignCommand -cnotmatch '\$f')) {
+    throw 'Use -InnoSetupSignCommand with -Installer and include Inno Setup''s $f file placeholder.'
+}
+
 $runtime = [System.Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
 $compiler = Join-Path $runtime 'csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) {
@@ -102,12 +108,33 @@ if ($Installer) {
         throw ('Building the installer needs Inno Setup 6.5.2 or later from https://jrsoftware.org/isdl.php. ' +
             'Install it, or pass -InnoSetupCompiler with the path to ISCC.exe.')
     }
-    & $iscc '/Qp' ('/DAppVersion=' + $version.ProductVersion) ('/DFileVersion=' + $version.FileVersion) `
-        ('/DAppBinDir=' + $output) ('/O' + $output) (Join-Path $PSScriptRoot 'installer\MD301Plus.iss')
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Installer compilation failed.'
+    $setup = Join-Path $output 'MD301Plus-Setup.exe'
+    $installerArgs = @('/Qp', ('/DAppVersion=' + $version.ProductVersion), ('/DFileVersion=' + $version.FileVersion),
+        ('/DAppBinDir=' + $output), ('/O' + $output))
+    $signingDirectory = $null
+    try {
+        if ($InnoSetupSignCommand) {
+            # Use a fresh cache so Inno Setup cannot reuse an uninstaller signed with an earlier certificate.
+            $signingDirectory = (New-Item -ItemType Directory -Path (Join-Path $output ('signing-' + [guid]::NewGuid()))).FullName
+            $installerArgs += ('/DSigningDirectory=' + $signingDirectory), ('/SMD301PlusSigning=' + $InnoSetupSignCommand)
+        }
+        & $iscc @installerArgs (Join-Path $PSScriptRoot 'installer\MD301Plus.iss')
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Installer compilation failed.'
+        }
+        if ($InnoSetupSignCommand) {
+            foreach ($binary in $app, $setup) {
+                $signature = Get-AuthenticodeSignature -LiteralPath $binary
+                if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+                    -not $signature.TimeStamperCertificate) {
+                    throw "Signing did not produce a valid, embedded, timestamped Authenticode signature for $binary."
+                }
+            }
+        }
+    } finally {
+        if ($signingDirectory) { Remove-Item -LiteralPath $signingDirectory -Recurse -Force }
     }
-    Write-Output ('Built ' + (Join-Path $output 'MD301Plus-Setup.exe'))
+    Write-Output "Built $setup"
 }
 
 if ($Package) {

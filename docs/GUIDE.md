@@ -592,6 +592,21 @@ mode, also compare the keyboard trigger with the mapped mouse button.
 `-InnoSetupCompiler` with its path. The setup script is
 `installer\MD301Plus.iss`, and the version comes from `src\AssemblyInfo.cs`.
 
+For a signed build, use a publicly trusted code-signing certificate and an
+[Inno Setup sign command](https://jrsoftware.org/ishelp/topic_setup_signtool.htm).
+For example, with SignTool on `PATH` and the certificate in your Windows
+personal certificate store, replace `CERTIFICATE_THUMBPRINT` below:
+
+```powershell
+.\build.ps1 -Installer -InnoSetupSignCommand 'signtool.exe sign /sha1 CERTIFICATE_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $f'
+```
+
+Inno Setup signs the app, Setup, the temporary Setup executable, and the
+uninstaller. Signing only the finished `MD301Plus-Setup.exe` leaves the
+temporary executable unsigned. Keep credentials out of the sign command;
+use your signer's own authentication. The GitHub workflow remains unsigned
+until an authorized signer is configured.
+
 ```powershell
 .\tests\Installer.Tests.ps1 -Setup bin\MD301Plus-Setup.exe
 ```
