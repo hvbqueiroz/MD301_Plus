@@ -10,6 +10,7 @@ namespace MD301Plus
         // The battery gauge circles the bubbles (outer edge 206) inside the window border (236).
         public const float GaugeRadius = 221;
         public const float GaugeWidth = 8;
+        // The center hub shows the ring's title; a click there cancels.
         public const float HubRadius = 59;
         public Rectangle Bounds { get; private set; }
         public float Scale { get; private set; }
@@ -58,14 +59,6 @@ namespace MD301Plus
             double degreesFromTop = Math.Atan2(dy, dx) * 180 / Math.PI + 90;
             int index = (int)Math.Floor((degreesFromTop + 180.0 / ActionCount) / (360.0 / ActionCount));
             return (index % ActionCount + ActionCount) % ActionCount;
-        }
-
-        internal bool IsInHub(Point screenPoint)
-        {
-            float dx = screenPoint.X - Bounds.Left - Center.X;
-            float dy = screenPoint.Y - Bounds.Top - Center.Y;
-            float radius = HubRadius * Scale;
-            return dx * dx + dy * dy <= radius * radius;
         }
     }
 }

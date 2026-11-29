@@ -709,11 +709,9 @@ namespace MD301Plus
             if (paused) status.Text = "Ring paused for button setup. Save changes to apply, or close to resume the saved ring.";
         }
 
-        internal void NotifyTriggerReceived(bool pollingActive)
+        internal void NotifyTriggerReceived()
         {
-            status.Text = "Saved trigger received (" + savedTrigger + "). " +
-                (pollingActive ? "Polling rate, media controls, and Spotify are active." : "Media controls and Spotify are active.") +
-                " Other actions are preview-only.";
+            status.Text = "Saved trigger received (" + savedTrigger + "). Media controls and Spotify are active; other actions are preview-only.";
         }
 
         internal void NotifyTriggerResumed()

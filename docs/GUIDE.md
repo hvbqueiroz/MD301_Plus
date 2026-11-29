@@ -224,23 +224,6 @@ not require a battery percentage. Legacy settings
 without a model also use Automatic. Explicit model selections are preserved.
 Existing ring actions remain unchanged.
 
-On the G305 X SUPERLIGHT, the center of the live ring shows the current polling
-rate on a compatible LIGHTSPEED connection. Click it to cycle **250 Hz** (desktop),
-**500 Hz** (light gaming), and **1000 Hz** (FPS). The ring stays open and displays
-the new rate only after the mouse confirms it. Lower rates may extend battery
-life; the savings depend on use. The app does not change the rate on startup or
-in **Preview ring**. If the receiver does not offer all three rates, it does not
-change the rate. G HUB or reconnecting the mouse can restore another rate; reopen
-the ring to check. On the ASUS MD301, the center still cancels the ring.
-
-If the center says **On-board mode**, the mouse's stored profile controls its
-polling rate. In Logitech G HUB, select the mouse, open its gear menu, and turn
-**On-Board Memory Mode** off. Keep G HUB running and reopen the ring. If your
-DPI button's F8 mapping was stored on the mouse, assign F8 in the G HUB software
-profile or use F8 on the keyboard. MD301 Plus does not change the mouse's mode
-or stored profiles. An asterisk after a rate means the last confirmed value is
-shown after a failed request; click to read a fresh value without changing it.
-
 1. Connect the mouse using its LIGHTSPEED receiver and open Logitech G HUB.
 2. Choose a free function key from F1 through F11 in **Mapped key** (F8 is the
    default). Click **Pause for G HUB setup** so the saved trigger will not
@@ -285,9 +268,8 @@ mouse-button event until remapped.
    chosen key). Apply/save the mapping using Gear Link's controls.
 5. Return to MD301 Plus and click **Save changes** to apply and resume the ring.
    Press the DPI switch. While the editor has focus, media and volume controls
-   and the Spotify launcher still run. The MD301 ring says **MEDIA ACTIVE**;
-   the G305 X center shows its polling rate and can still switch it. Other outer
-   actions remain preview-only so shortcuts are not sent to the editor.
+   and the Spotify launcher still run, and the ring says **MEDIA ACTIVE**.
+   Other actions remain preview-only so shortcuts are not sent to the editor.
    **Preview ring** is always inert.
 
 This is an explicit DPI setup option, **not an automatic firmware remapper**.

@@ -205,10 +205,10 @@ namespace MD301Plus
                 return;
             }
             bool editorFocused = editor != null && editor.ContainsFocus;
-            RingSettings active = EffectiveSettings();
-            if (editorFocused) editor.NotifyTriggerReceived(active.MouseModel == RingSettings.G305X);
+            if (editorFocused) editor.NotifyTriggerReceived();
             battery.Refresh();
             logitechBattery.Refresh();
+            RingSettings active = EffectiveSettings();
             ShowBattery(active);
             try
             {

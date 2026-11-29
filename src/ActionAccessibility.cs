@@ -50,24 +50,21 @@ namespace MD301Plus
     internal sealed class ActionAccessibility : Control.ControlAccessibleObject
     {
         private readonly AccessibleObject[] children;
-        private readonly Func<int> visibleCount;
 
         internal ActionAccessibility(Control owner, int count, Func<int, string> name,
-            Func<int, Rectangle> bounds, Action<int> invoke, Func<int, bool> selected = null,
-            Func<int> visibleCount = null, Func<int, bool> enabled = null)
+            Func<int, Rectangle> bounds, Action<int> invoke, Func<int, bool> selected = null)
             : base(owner)
         {
             children = new AccessibleObject[count];
-            this.visibleCount = visibleCount;
             for (int i = 0; i < count; i++)
-                children[i] = new ActionButton(owner, this, i, name, bounds, invoke, selected, enabled);
+                children[i] = new ActionButton(owner, this, i, name, bounds, invoke, selected);
         }
 
         public override AccessibleRole Role { get { return AccessibleRole.Grouping; } }
-        public override int GetChildCount() { return visibleCount == null ? children.Length : visibleCount(); }
+        public override int GetChildCount() { return children.Length; }
         public override AccessibleObject GetChild(int index)
         {
-            return index >= 0 && index < GetChildCount() ? children[index] : null;
+            return index >= 0 && index < children.Length ? children[index] : null;
         }
 
         private sealed class ActionButton : AccessibleObject
@@ -79,19 +76,16 @@ namespace MD301Plus
             private readonly Func<int, Rectangle> bounds;
             private readonly Action<int> invoke;
             private readonly Func<int, bool> selected;
-            private readonly Func<int, bool> enabled;
 
             internal ActionButton(Control owner, AccessibleObject parent, int index, Func<int, string> name,
-                Func<int, Rectangle> bounds, Action<int> invoke, Func<int, bool> selected, Func<int, bool> enabled)
+                Func<int, Rectangle> bounds, Action<int> invoke, Func<int, bool> selected)
             {
                 this.owner = owner; this.parent = parent; this.index = index; this.name = name;
                 this.bounds = bounds; this.invoke = invoke; this.selected = selected;
-                this.enabled = enabled;
             }
 
             public override string Name { get { return name(index); } set { base.Name = value; } }
-            private bool IsEnabled { get { return owner.Enabled && (enabled == null || enabled(index)); } }
-            public override string DefaultAction { get { return IsEnabled ? "Choose" : null; } }
+            public override string DefaultAction { get { return owner.Enabled ? "Choose" : null; } }
             public override AccessibleRole Role { get { return AccessibleRole.PushButton; } }
             public override AccessibleObject Parent { get { return parent; } }
             public override Rectangle Bounds
@@ -102,7 +96,7 @@ namespace MD301Plus
             {
                 get
                 {
-                    AccessibleStates state = IsEnabled ? AccessibleStates.Focusable : AccessibleStates.Unavailable;
+                    AccessibleStates state = owner.Enabled ? AccessibleStates.Focusable : AccessibleStates.Unavailable;
                     if (!owner.Visible) state |= AccessibleStates.Invisible;
                     if (selected != null && selected(index)) state |= AccessibleStates.Selected;
                     return state;
@@ -110,8 +104,8 @@ namespace MD301Plus
             }
             public override void DoDefaultAction()
             {
-                if (owner.IsDisposed || !IsEnabled) return;
-                Action action = delegate { if (IsEnabled) invoke(index); };
+                if (owner.IsDisposed || !owner.Enabled) return;
+                Action action = delegate { if (owner.Enabled) invoke(index); };
                 if (owner.IsHandleCreated) owner.BeginInvoke(action);
                 else action();
             }
