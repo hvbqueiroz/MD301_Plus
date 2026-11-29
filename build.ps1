@@ -43,6 +43,7 @@ $common = @('/nologo', '/warn:4', '/warnaserror+', '/optimize+', '/checked+', '/
 $common += '/win32icon:' + $appIcon
 $common += '/resource:' + $appIcon + ',MD301Plus.AppIcon'
 $common += '/resource:' + (Join-Path $PSScriptRoot 'src\Assets\MD301Mouse.png') + ',MD301Plus.MouseIllustration'
+$common += '/resource:' + (Join-Path $PSScriptRoot 'src\Assets\G305XWhite.png') + ',MD301Plus.G305XWhite'
 foreach ($reference in $references) {
     $common += '/reference:' + (Join-Path $runtime $reference)
 }

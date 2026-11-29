@@ -36,7 +36,7 @@ namespace MD301Plus
                 Dock = DockStyle.Fill,
                 Text = "Press Back (button 4), Forward (button 5), or middle-click anywhere.\r\n\r\n" +
                     "Left and right click are kept available. Press Escape to cancel.\r\n" +
-                    "ASUS-only buttons such as DPI need a Gear Link keyboard mapping."
+                    "DPI buttons may need a keyboard mapping in the mouse software."
             }, 0, 0);
             Button cancel = new RoundedButton
             {

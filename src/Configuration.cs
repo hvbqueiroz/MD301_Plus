@@ -43,6 +43,17 @@ namespace MD301Plus
             return new RingAction { Label = "Spotify", Kind = "launch", Command = "spotify:", Icon = "launch" };
         }
 
+        internal bool CanRunFromSettings()
+        {
+            return (Kind == "shortcut" && KeyboardShortcut.Parse(Command, false).IsMediaKey) ||
+                (Kind == "launch" && IsSpotifyTarget(Command));
+        }
+
+        private static bool IsSpotifyTarget(string target)
+        {
+            return string.Equals(target, "spotify:", StringComparison.OrdinalIgnoreCase);
+        }
+
         public override string ToString()
         {
             return Label;
@@ -105,7 +116,7 @@ namespace MD301Plus
 
         internal static bool IsUriLaunchTarget(string target)
         {
-            if (string.Equals(target, "spotify:", StringComparison.OrdinalIgnoreCase)) return true;
+            if (IsSpotifyTarget(target)) return true;
             Uri uri;
             return Uri.TryCreate(target, UriKind.Absolute, out uri) &&
                 (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
@@ -126,6 +137,15 @@ namespace MD301Plus
 
         [DataMember(Name = "button", EmitDefaultValue = false, Order = 3)]
         public string Button { get; set; }
+
+        [DataMember(Name = "mouseModel", EmitDefaultValue = false, Order = 4)]
+        public string MouseModel { get; set; }
+
+        [DataMember(Name = "horizontalScroll", EmitDefaultValue = false, Order = 5)]
+        public bool HorizontalScroll { get; set; }
+
+        internal const string G305X = "g305-x-superlight";
+        internal const string MD301 = "md301";
 
         public static RingSettings CreateDefault()
         {
@@ -189,7 +209,8 @@ namespace MD301Plus
         {
             RingSettings result = new RingSettings
             {
-                Version = Version, Trigger = Trigger, Button = Button, Actions = new List<RingAction>()
+                Version = Version, Trigger = Trigger, Button = Button, MouseModel = MouseModel,
+                HorizontalScroll = HorizontalScroll, Actions = new List<RingAction>()
             };
             foreach (RingAction action in Actions)
                 result.Actions.Add(action.Copy());
@@ -200,6 +221,8 @@ namespace MD301Plus
         {
             if (Version != 1)
                 throw new SettingsException("Unsupported settings version. Expected version 1.");
+            if (MouseModel != null && MouseModel != G305X && MouseModel != MD301)
+                throw new SettingsException("Unsupported mouse model.");
             TriggerBinding trigger = TriggerBinding.Parse(Trigger);
             if (Button != null && Button != "dpi" && Button != "keyboard")
                 throw new SettingsException("Unsupported button assignment.");
@@ -207,7 +230,8 @@ namespace MD301Plus
                 throw new SettingsException("The selected top/keyboard button needs a keyboard mapping.");
             if (Button == "dpi" && (trigger.Keyboard.Modifiers != 0 ||
                 trigger.Keyboard.Key < 0x70 || trigger.Keyboard.Key > 0x7A))
-                throw new SettingsException("Map the DPI button to one function key, F1-F11, in Gear Link.");
+                throw new SettingsException("Map the DPI button to one function key, F1-F11, in " +
+                    (MouseModel == G305X ? "Logitech G HUB." : "Gear Link."));
             if (Actions == null || Actions.Count != 8)
                 throw new SettingsException("The ring must contain exactly eight actions.");
             for (int i = 0; i < Actions.Count; i++)
@@ -323,6 +347,7 @@ namespace MD301Plus
             RingSettings safe = settings.Copy();
             safe.Trigger = "None";
             safe.Button = null;
+            safe.HorizontalScroll = false;
             string preserved = null;
             if (File.Exists(FilePath))
             {

@@ -80,11 +80,14 @@ namespace MD301Plus
         private readonly SettingsRequestWindow settingsRequests;
         private readonly LifetimeWindow lifetime;
         private readonly MouseBattery battery;
+        private readonly MouseBattery logitechBattery;
         private readonly ActionLauncher launcher;
         private readonly Stopwatch wait = new Stopwatch();
         private readonly Stopwatch sinceOpened = new Stopwatch();
         internal const int RepeatTriggerMilliseconds = 250;
         private RingSettings settings;
+        private RingSettings batteryDisplaySettings;
+        private string detectedMouse = RingSettings.MD301;
         private SettingsForm editor;
         private TriggerRegistration registration;
         private RingAction pendingAction;
@@ -112,13 +115,15 @@ namespace MD301Plus
                 if (error != null) ReportActionError("Action failed", error);
             });
             Win32Exception registrationError = null;
-            try { registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing); }
+            try { registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing, settings.HorizontalScroll); }
             catch (Win32Exception ex) { registrationError = ex; }
             icon = CreateIcon();
             ring = new RingForm { Icon = icon };
             ring.ActionChosen += ChooseAction;
             battery = new MouseBattery();
             battery.Changed += ShowBattery;
+            logitechBattery = new MouseBattery(LogitechBatteryReader.Read, true, retainStale: false, device: "G305 X SUPERLIGHT");
+            logitechBattery.Changed += ShowBattery;
             executionTimer = new System.Windows.Forms.Timer { Interval = 20 };
             executionTimer.Tick += ExecutePending;
             trayMenu = new ContextMenuStrip();
@@ -176,10 +181,12 @@ namespace MD301Plus
             bool editorFocused = editor != null && editor.ContainsFocus;
             if (editorFocused) editor.NotifyTriggerReceived();
             battery.Refresh();
-            ShowBattery();
+            logitechBattery.Refresh();
+            RingSettings active = EffectiveSettings();
+            ShowBattery(active);
             try
             {
-                ring.ShowMenu(settings, target, editorFocused, null, editorFocused);
+                ring.ShowMenu(active, target, editorFocused, null, editorFocused);
                 sinceOpened.Restart();
             }
             catch (ExternalException ex) { ReportActionError("Cannot open the action ring", ex); }
@@ -188,15 +195,45 @@ namespace MD301Plus
 
         private void ShowBattery()
         {
-            ring.BatteryStatus = battery.Reading;
-            if (editor != null && !editor.IsDisposed) editor.RingEditor.BatteryStatus = battery.Reading;
+            detectedMouse = DetectMouse(detectedMouse, battery.Reading, logitechBattery.Reading);
+            if (editor != null && !editor.IsDisposed)
+                editor.SelectDetectedMouse(detectedMouse);
+            ShowBattery(ring.Visible && batteryDisplaySettings != null ? batteryDisplaySettings : EffectiveSettings());
+        }
+
+        internal static string DetectMouse(string previous, BatteryReading md301, BatteryReading g305)
+        {
+            if (md301.State == BatteryRead.Ok || md301.State == BatteryRead.Asleep) return RingSettings.MD301;
+            if (md301.State == BatteryRead.Missing && (g305.Identified || g305.IsCurrent)) return RingSettings.G305X;
+            return previous;
+        }
+
+        private RingSettings EffectiveSettings()
+        {
+            if (settings.MouseModel != null) return settings;
+            RingSettings active = settings.Copy();
+            active.MouseModel = detectedMouse;
+            return active;
+        }
+
+        private void ShowBattery(RingSettings active)
+        {
+            batteryDisplaySettings = active;
+            ring.BatteryStatus = BatteryReading.ForMouse(active.MouseModel, battery.Reading, logitechBattery.Reading);
+            if (editor != null && !editor.IsDisposed) editor.SetBatteryReading(battery.Reading, logitechBattery.Reading);
         }
 
         private void ShowPreview(RingSettings draft)
         {
             CancelPending();
             battery.Refresh();
-            ShowBattery();
+            logitechBattery.Refresh();
+            if (draft.MouseModel == null)
+            {
+                draft = draft.Copy();
+                draft.MouseModel = detectedMouse;
+            }
+            ShowBattery(draft);
             sinceOpened.Reset();
             try { ring.ShowMenu(draft, Native.GetForegroundWindow(), true,
                 registration == null ? TriggerBinding.Parse(settings.Trigger) : registration.Binding); }
@@ -212,10 +249,12 @@ namespace MD301Plus
             {
                 editor = new SettingsForm(settings, ApplySettings, ShowPreview, PauseTriggerForSetup, ResumeSavedTrigger, resumeMenu.Enabled);
                 editor.Icon = icon;
-                editor.RingEditor.BatteryStatus = battery.Reading;
-                editor.FormClosed += delegate { editor = null; ring.CloseMenu(); };
+                editor.SetBatteryReading(battery.Reading, logitechBattery.Reading);
+                editor.SelectDetectedMouse(detectedMouse);
+                editor.FormClosed += delegate { editor = null; ring.CloseMenu(); ShowBattery(); };
                 editor.Show();
                 battery.Refresh();
+                logitechBattery.Refresh();
             }
             else
             {
@@ -234,8 +273,10 @@ namespace MD301Plus
         {
             next.Validate();
             TriggerBinding newTrigger = TriggerBinding.Parse(next.Trigger);
-            bool changed = registration == null || !registration.IsActive || !newTrigger.SameAs(registration.Binding);
-            TriggerRegistration candidate = changed ? new TriggerRegistration(newTrigger, ToggleRing) : registration;
+            bool changed = registration == null || !newTrigger.SameAs(registration.Binding);
+            TriggerRegistration candidate = changed ? new TriggerRegistration(newTrigger, ToggleRing, next.HorizontalScroll) : registration;
+            bool preparedMouse = !changed && (newTrigger.MouseButton != MouseButtonTrigger.None || next.HorizontalScroll) &&
+                candidate.PrepareMouse();
             bool saved = false;
             try
             {
@@ -245,9 +286,12 @@ namespace MD301Plus
             finally
             {
                 if (!saved && changed) candidate.Dispose();
+                if (!saved && preparedMouse && !candidate.HorizontalScroll) candidate.SetHorizontalScroll(false);
             }
+            if (!changed) candidate.SetHorizontalScroll(next.HorizontalScroll);
             TriggerRegistration previous = registration;
             settings = next.Copy();
+            ShowBattery();
             registration = candidate;
             resumeMenu.Enabled = false;
             if (editor != null) editor.SetSetupPaused(false);
@@ -263,13 +307,13 @@ namespace MD301Plus
             registration = null;
             resumeMenu.Enabled = true;
             if (editor != null) editor.SetSetupPaused(true);
-            tray.Text = AppInfo.TrayText("paused for Gear Link setup");
+            tray.Text = AppInfo.TrayText("paused for button setup");
         }
 
         internal void ResumeSavedTrigger()
         {
             if (registration != null) return;
-            registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing);
+            registration = new TriggerRegistration(TriggerBinding.Parse(settings.Trigger), ToggleRing, settings.HorizontalScroll);
             resumeMenu.Enabled = false;
             if (editor != null) editor.SetSetupPaused(false);
             tray.Text = AppInfo.TrayText(registration.Binding.Description);
@@ -375,6 +419,7 @@ namespace MD301Plus
                 disposed = true;
                 launcher.Dispose();
                 battery.Dispose();
+                logitechBattery.Dispose();
                 lifetime.Dispose();
                 settingsRequests.Dispose();
                 executionTimer.Dispose();

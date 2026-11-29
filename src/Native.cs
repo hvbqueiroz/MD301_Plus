@@ -159,6 +159,11 @@ namespace MD301Plus
         [DllImport("user32.dll")]
         private static extern IntPtr WindowFromPoint(NativePoint point);
 
+        internal static IntPtr WindowAt(Point point)
+        {
+            return WindowFromPoint(new NativePoint(point));
+        }
+
         [DllImport("user32.dll")]
         private static extern IntPtr GetAncestor(IntPtr window, uint flags);
 
@@ -167,7 +172,7 @@ namespace MD301Plus
 
         internal static IntPtr TopLevelWindowAt(Point point)
         {
-            IntPtr window = WindowFromPoint(new NativePoint(point));
+            IntPtr window = WindowAt(point);
             return window == IntPtr.Zero ? IntPtr.Zero : GetAncestor(window, 2); // GA_ROOT
         }
 
@@ -246,19 +251,62 @@ namespace MD301Plus
     internal sealed class MouseButtonListener : NativeWindow, IDisposable
     {
         private const int ClickMessage = 0x8001;
+        private const int VerticalWheel = 0x020A;
+        private static readonly UIntPtr ScrollInputTag = new UIntPtr(0x4D443301);
+        private static readonly int InputSize = Marshal.SizeOf(typeof(Native.Input));
         private readonly MouseButtonTrigger button;
+        private readonly bool captureAny;
         private readonly Action<MouseButtonTrigger> triggered;
+        private readonly Native.InputSender send;
+        private readonly Func<Point, MouseInputTarget> targetAt;
         private readonly Native.HookCallback callback;
         private readonly object stateLock = new object();
+        private readonly LinkedList<PendingMouseInput> pendingInput = new LinkedList<PendingMouseInput>();
+        private bool sendingInput;
+        private bool reportedOverflow;
         private HookThread worker;
         private IntPtr hook;
         private MouseButtonTrigger pressed;
+        private bool horizontalScroll;
+        private int heldSides;
+        private int usedSides;
+        private MouseInputTarget backTarget, forwardTarget;
         private volatile bool disposed;
 
-        internal MouseButtonListener(MouseButtonTrigger button, Action<MouseButtonTrigger> triggered)
+        internal struct MouseInputTarget : IEquatable<MouseInputTarget>
+        {
+            private readonly IntPtr foreground, pointerWindow;
+
+            internal MouseInputTarget(IntPtr foreground, IntPtr pointerWindow)
+            {
+                this.foreground = foreground;
+                this.pointerWindow = pointerWindow;
+            }
+
+            public bool Equals(MouseInputTarget other)
+            {
+                return foreground == other.foreground && pointerWindow == other.pointerWindow;
+            }
+        }
+
+        private struct PendingMouseInput
+        {
+            internal int Delta;
+            internal uint Side;
+            internal MouseInputTarget Target;
+        }
+
+        internal MouseButtonListener(MouseButtonTrigger button, Action<MouseButtonTrigger> triggered,
+            bool captureAny = true, Native.InputSender send = null, Func<Point, MouseInputTarget> targetAt = null)
         {
             this.button = button;
+            this.captureAny = captureAny;
             this.triggered = triggered;
+            this.send = send ?? Native.SendInput;
+            this.targetAt = targetAt ?? delegate(Point point)
+            {
+                return new MouseInputTarget(Native.GetForegroundWindow(), Native.WindowAt(point));
+            };
             callback = MouseCallback;
             CreateHandle(new CreateParams { Caption = "MD301Plus.MouseButton", Parent = new IntPtr(-3) });
         }
@@ -271,47 +319,184 @@ namespace MD301Plus
             {
                 hook = Native.SetWindowsHookEx(14, callback, Native.GetModuleHandle(null), 0);
                 if (hook == IntPtr.Zero)
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot listen for the assigned mouse button.");
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot listen for mouse buttons or scrolling.");
             }, ReleaseHook);
         }
 
         internal bool IsRunning { get { return worker != null && worker.IsRunning; } }
 
+        internal bool HorizontalScroll
+        {
+            set { lock (stateLock) horizontalScroll = value; }
+        }
+
         private IntPtr MouseCallback(int code, IntPtr message, IntPtr data)
         {
             if (code < 0) return Native.CallNextHookEx(hook, code, message, data);
             int kind = message.ToInt32();
-            if (kind == 0x0207 || kind == 0x0208 || kind == 0x020B || kind == 0x020C)
+            if (kind == 0x0207 || kind == 0x0208 || kind == 0x020B || kind == 0x020C || kind == VerticalWheel)
             {
                 Native.MouseHookData input = (Native.MouseHookData)Marshal.PtrToStructure(data, typeof(Native.MouseHookData));
-                if (ProcessMouseEvent(kind, input.MouseData)) return new IntPtr(1);
+                if (!((input.Flags & 1) != 0 && input.ExtraInfo.Equals(ScrollInputTag)) &&
+                    ProcessMouseEvent(kind, input.MouseData, new Point(input.Point.X, input.Point.Y))) return new IntPtr(1);
             }
             return Native.CallNextHookEx(hook, code, message, data);
         }
 
-        internal bool ProcessMouseEvent(int message, uint mouseData)
+        internal bool ProcessMouseEvent(int message, uint mouseData, Point point = default(Point))
         {
             lock (stateLock)
             {
                 if (disposed) return false;
+                if (message == VerticalWheel)
+                {
+                    if (!horizontalScroll || heldSides == 0) return false;
+                    short delta = unchecked((short)(mouseData >> 16));
+                    if (delta == 0) return false;
+                    usedSides |= heldSides;
+                    QueueInput(new PendingMouseInput { Delta = delta, Target = targetAt(point) });
+                    return true;
+                }
                 MouseButtonTrigger current = Native.TriggerButton(message, mouseData);
-                if (current == MouseButtonTrigger.None || (button != MouseButtonTrigger.None && current != button))
-                    return false;
-                if (Native.IsTriggerButtonDown(message))
+                if (current == MouseButtonTrigger.None) return false;
+                bool down = Native.IsTriggerButtonDown(message);
+                int side = current == MouseButtonTrigger.Back ? 1 : current == MouseButtonTrigger.Forward ? 2 : 0;
+                // Defer side clicks until release so a scroll gesture never also navigates or opens the ring.
+                if (side != 0 && ((heldSides & side) != 0 || (horizontalScroll && down && pressed != current)))
+                {
+                    if (down)
+                    {
+                        if ((heldSides & side) == 0 && current != button)
+                        {
+                            if (side == 1) backTarget = targetAt(point);
+                            else forwardTarget = targetAt(point);
+                        }
+                        heldSides |= side;
+                    }
+                    else
+                    {
+                        heldSides &= ~side;
+                        if ((usedSides & side) == 0)
+                        {
+                            if (button == current) DispatchClick(current);
+                            else QueueInput(new PendingMouseInput
+                            {
+                                Side = (uint)side, Target = side == 1 ? backTarget : forwardTarget
+                            });
+                        }
+                        usedSides &= ~side;
+                    }
+                    return true;
+                }
+                if (current != button && !(button == MouseButtonTrigger.None && captureAny)) return false;
+                if (down)
                 {
                     pressed = current;
                 }
                 else if (pressed == current)
                 {
                     pressed = MouseButtonTrigger.None;
-                    if (!Native.PostMessage(Handle, ClickMessage, new IntPtr((int)current), IntPtr.Zero))
-                    {
-                        Win32Exception error = new Win32Exception(Marshal.GetLastWin32Error());
-                        ThreadPool.QueueUserWorkItem(delegate { AppLog.Error("Dispatching a mouse-button trigger", error); });
-                    }
+                    DispatchClick(current);
                 }
                 return true;
             }
+        }
+
+        private void DispatchClick(MouseButtonTrigger current)
+        {
+            if (Native.PostMessage(Handle, ClickMessage, new IntPtr((int)current), IntPtr.Zero)) return;
+            Win32Exception error = new Win32Exception(Marshal.GetLastWin32Error());
+            ThreadPool.QueueUserWorkItem(delegate { AppLog.Error("Dispatching a mouse-button trigger", error); });
+        }
+
+        private static Native.Input MouseInput(uint flags, uint data)
+        {
+            return new Native.Input
+            {
+                Data = new Native.InputUnion
+                {
+                    Mouse = new Native.MouseInput { Flags = flags, MouseData = data, ExtraInfo = ScrollInputTag }
+                }
+            };
+        }
+
+        // SendInput can reenter the hook chain. Never wait for it inside a low-level callback.
+        private void QueueInput(PendingMouseInput input)
+        {
+            LinkedListNode<PendingMouseInput> tail = pendingInput.Last;
+            if (input.Delta != 0 && tail != null && tail.Value.Delta != 0 &&
+                Math.Sign(input.Delta) == Math.Sign(tail.Value.Delta) && input.Target.Equals(tail.Value.Target))
+            {
+                // Merge only work already waiting to be sent. Never wait for more wheel input.
+                int combined = tail.Value.Delta + input.Delta;
+                if (combined >= Int16.MinValue && combined <= Int16.MaxValue)
+                {
+                    input.Delta = combined;
+                    tail.Value = input;
+                    return;
+                }
+            }
+            if (pendingInput.Count >= 64)
+            {
+                if (!reportedOverflow)
+                {
+                    reportedOverflow = true;
+                    ThreadPool.QueueUserWorkItem(delegate { AppLog.Note("Dropped queued mouse input because the input sender could not keep up."); });
+                }
+                return;
+            }
+            pendingInput.AddLast(input);
+            if (sendingInput) return;
+            sendingInput = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                while (true)
+                {
+                    PendingMouseInput next;
+                    lock (stateLock)
+                    {
+                        if (disposed || pendingInput.Count == 0)
+                        {
+                            pendingInput.Clear();
+                            reportedOverflow = false;
+                            sendingInput = false;
+                            return;
+                        }
+                        next = pendingInput.First.Value;
+                        pendingInput.RemoveFirst();
+                    }
+                    if (!disposed) DeliverInput(next);
+                }
+            });
+        }
+
+        private void DeliverInput(PendingMouseInput input)
+        {
+            if (!input.Target.Equals(targetAt(Cursor.Position))) return;
+            if (input.Delta != 0)
+            {
+                uint delta = unchecked((uint)input.Delta);
+                if (SendMouse("Sending horizontal scroll", MouseInput(0x1000, delta)) == 0 && !disposed &&
+                    input.Target.Equals(targetAt(Cursor.Position)))
+                    SendMouse("Restoring vertical scroll", MouseInput(0x0800, delta));
+                return;
+            }
+            Native.Input up = MouseInput(0x0100, input.Side);
+            if (SendMouse("Replaying a side-button click", MouseInput(0x0080, input.Side), up) == 1)
+                SendMouse("Releasing a partially replayed side-button click", up);
+        }
+
+        private uint SendMouse(string operation, params Native.Input[] inputs)
+        {
+            uint accepted = send((uint)inputs.Length, inputs, InputSize);
+            if (accepted != inputs.Length)
+            {
+                int error = Marshal.GetLastWin32Error();
+                Win32Exception failure = new Win32Exception(error, "Windows accepted " + accepted + " of " +
+                    inputs.Length + " mouse events (Windows error " + error + ").");
+                AppLog.Error(operation, failure);
+            }
+            return accepted;
         }
 
         protected override void WndProc(ref Message message)
@@ -346,12 +531,21 @@ namespace MD301Plus
         private HotkeyWindow keyboard;
         private MouseButtonListener mouse;
         internal TriggerBinding Binding { get; private set; }
-        internal bool IsActive { get { return !Binding.IsAssigned || keyboard != null || (mouse != null && mouse.IsRunning); } }
+        internal bool HorizontalScroll { get; private set; }
+        private readonly Action triggered;
+        internal bool IsActive
+        {
+            get
+            {
+                return (!Binding.IsAssigned || keyboard != null || (mouse != null && mouse.IsRunning)) &&
+                    (!HorizontalScroll || (mouse != null && mouse.IsRunning));
+            }
+        }
 
-        internal TriggerRegistration(TriggerBinding binding, Action triggered)
+        internal TriggerRegistration(TriggerBinding binding, Action triggered, bool horizontalScroll = false)
         {
             Binding = binding;
-            if (!binding.IsAssigned) return;
+            this.triggered = triggered;
             try
             {
                 if (binding.Keyboard != null)
@@ -360,16 +554,37 @@ namespace MD301Plus
                     keyboard.Register(binding.Keyboard);
                     keyboard.Triggered += triggered;
                 }
-                else
-                {
-                    mouse = new MouseButtonListener(binding.MouseButton, delegate { triggered(); });
-                    mouse.Start();
-                }
+                if (binding.MouseButton != MouseButtonTrigger.None || horizontalScroll) PrepareMouse();
+                SetHorizontalScroll(horizontalScroll);
             }
             catch (Win32Exception)
             {
                 Dispose();
                 throw;
+            }
+        }
+
+        internal bool PrepareMouse()
+        {
+            if (mouse != null && mouse.IsRunning) return false;
+            if (mouse != null) { mouse.Dispose(); mouse = null; }
+            MouseButtonListener listener = new MouseButtonListener(Binding.MouseButton, delegate { triggered(); }, false);
+            try { listener.Start(); }
+            catch { listener.Dispose(); throw; }
+            listener.HorizontalScroll = HorizontalScroll;
+            mouse = listener;
+            return true;
+        }
+
+        internal void SetHorizontalScroll(bool enabled)
+        {
+            HorizontalScroll = enabled;
+            if (mouse == null) return;
+            mouse.HorizontalScroll = enabled;
+            if (!enabled && Binding.MouseButton == MouseButtonTrigger.None)
+            {
+                mouse.Dispose();
+                mouse = null;
             }
         }
 

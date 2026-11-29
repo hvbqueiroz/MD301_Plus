@@ -28,7 +28,7 @@
     <!-- Opening MD301 Plus from Start opens Settings, like the installer's Start menu shortcut. -->
     <Application Id="MD301Plus" Executable="MD301Plus.exe" EntryPoint="Windows.FullTrustApplication"
       uap10:Parameters="--settings">
-      <uap:VisualElements DisplayName="MD301 Plus" Description="Action ring for the ASUS ProArt MD301 mouse"
+      <uap:VisualElements DisplayName="MD301 Plus" Description="Action ring for ASUS ProArt MD301 and Logitech G305 X SUPERLIGHT"
         BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>

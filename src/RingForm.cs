@@ -15,7 +15,7 @@ namespace MD301Plus
 
         internal static void Draw(Graphics graphics, RingGeometry geometry, IList<RingAction> actions, int hovered, bool preview,
             bool editing = false, int battery = MouseBattery.Unknown, BatteryReading reading = null,
-            bool mediaActive = false)
+            bool mediaActive = false, string mouseModel = null)
         {
             if (reading != null) battery = reading.Percent;
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -67,7 +67,7 @@ namespace MD301Plus
                 RectangleF core = new RectangleF(center.X - hub, center.Y - hub, 2 * hub, 2 * hub);
                 graphics.FillEllipse(background, core);
                 graphics.DrawEllipse(border, core);
-                Text(graphics, "MD301 +", title, Theme.Text, new RectangleF(
+                Text(graphics, mouseModel == RingSettings.G305X ? "G305 X" : "MD301 +", title, Theme.Text, new RectangleF(
                     core.X, center.Y - 29 * scale, core.Width, 28 * scale));
                 Text(graphics, editing ? "YOUR RING" : preview ? mediaActive ? "MEDIA ACTIVE" : "PREVIEW" : "ACTION RING", small, Theme.Accent, new RectangleF(
                     core.X, center.Y + 1 * scale, core.Width, 15 * scale));
@@ -212,7 +212,7 @@ namespace MD301Plus
             get
             {
                 return "Eight actions, clockwise from the top. Press 1 through 8 to choose, or Escape to cancel. " +
-                    (preview ? mediaActive ? "Media controls are active; other actions are preview-only. " :
+                    (preview ? mediaActive ? "Media controls and Spotify are active; other actions are preview-only. " :
                         "Preview only; no actions will run. " : "") +
                     (batteryStatus == null ? RingPainter.BatteryDescription(battery) : batteryStatus.Description);
             }
@@ -379,8 +379,7 @@ namespace MD301Plus
                 RingAction action = index >= 0 ? settings.Actions[index] : null;
                 IntPtr target = source;
                 bool wasPreview = preview;
-                if (wasPreview && mediaActive && action != null && action.Kind == "shortcut" &&
-                    KeyboardShortcut.Parse(action.Command, false).IsMediaKey)
+                if (wasPreview && mediaActive && action != null && action.CanRunFromSettings())
                     wasPreview = false;
                 MenuInputCapture previous = capture;
                 CloseMenu();
@@ -417,7 +416,8 @@ namespace MD301Plus
         {
             base.OnPaint(e);
             if (geometry != null)
-                RingPainter.Draw(e.Graphics, geometry, settings.Actions, hovered, preview, false, battery, batteryStatus, mediaActive);
+                RingPainter.Draw(e.Graphics, geometry, settings.Actions, hovered, preview, false, battery, batteryStatus, mediaActive,
+                    settings.MouseModel);
         }
 
         protected override void Dispose(bool disposing)
