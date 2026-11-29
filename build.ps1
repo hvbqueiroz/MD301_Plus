@@ -186,4 +186,15 @@ if ($Package) {
         throw 'Store package creation failed.'
     }
     Write-Output "Built $msix"
+    if ($PackageIdentityName -and $PackagePublisher -and $PackagePublisherDisplayName) {
+        $archiveDirectory = Join-Path $output 'packages'
+        New-Item -ItemType Directory -Path $archiveDirectory -Force | Out-Null
+        $versionedPackage = Join-Path $archiveDirectory "MD301Plus-$fileVersion.msix"
+        if (Test-Path -LiteralPath $versionedPackage -PathType Leaf) {
+            Write-Warning "Kept the existing archive for $fileVersion. The new build is $msix."
+        } else {
+            [IO.File]::Copy($msix, $versionedPackage, $false)
+            Write-Output "Archived $versionedPackage"
+        }
+    }
 }

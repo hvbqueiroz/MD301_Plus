@@ -38,8 +38,24 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Installing Inno Setup failed.' }
           }
 
-      - name: Build the app and installer and run unit tests
-        run: .\build.ps1 -Test -Installer
+      - name: Build the app and packages and run unit tests
+        env:
+          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $build = @{ Test = $true; Installer = $true }
+          if ($env:STORE_IDENTITY_NAME -and $env:STORE_PUBLISHER -and $env:STORE_PUBLISHER_DISPLAY_NAME) {
+            $build.Package = $true
+            $build.PackageIdentityName = $env:STORE_IDENTITY_NAME
+            $build.PackagePublisher = $env:STORE_PUBLISHER
+            $build.PackagePublisherDisplayName = $env:STORE_PUBLISHER_DISPLAY_NAME
+          } elseif ($env:GITHUB_REF -like 'refs/tags/v*') {
+            throw 'Configure the three Store identity variables before publishing a release.'
+          } else {
+            Write-Warning 'Store identity variables not configured; building the desktop installer only.'
+          }
+          .\build.ps1 @build
 
       - name: Check the tag matches the app version
         if: startsWith(github.ref, 'refs/tags/v')
@@ -49,10 +65,25 @@ jobs:
             throw "Tag $env:GITHUB_REF_NAME does not match version $version in src\AssemblyInfo.cs."
           }
 
+      - name: Test the installer
+        run: .\tests\Installer.Tests.ps1 -Setup bin\MD301Plus-Setup.exe
+
+      - name: Test the versioned Store package
+        if: vars.STORE_IDENTITY_NAME != '' && vars.STORE_PUBLISHER != '' && vars.STORE_PUBLISHER_DISPLAY_NAME != ''
+        id: msix
+        run: |
+          $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path bin\MD301Plus.exe).ProviderPath).FileVersion
+          $package = "bin\packages\MD301Plus-$version.msix"
+          .\tests\Package.Tests.ps1 -Package $package
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ('path=' + $package.Replace('\', '/')) -Encoding UTF8
+
       - name: Package portable app and SHA-256 checksums
+        env:
+          STORE_MSIX: ${{ steps.msix.outputs.path }}
         run: |
           Compress-Archive -Path bin\MD301Plus.exe, bin\MD301Plus.exe.config -DestinationPath bin\MD301Plus-Portable.zip -CompressionLevel Optimal
           $assets = @('bin\MD301Plus-Setup.exe', 'bin\MD301Plus-Portable.zip')
+          if ($env:STORE_MSIX) { $assets += $env:STORE_MSIX.Replace('/', '\') }
           $checksums = foreach ($asset in $assets) {
             $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
             '{0}  {1}' -f $hash, (Split-Path -Leaf $asset)
@@ -60,9 +91,6 @@ jobs:
           $checksumFile = Join-Path $PWD 'bin\MD301Plus-SHA256.txt'
           [System.IO.File]::WriteAllLines($checksumFile, $checksums, [System.Text.Encoding]::ASCII)
           Get-Content -LiteralPath $checksumFile
-
-      - name: Test the installer
-        run: .\tests\Installer.Tests.ps1 -Setup bin\MD301Plus-Setup.exe
 
       - name: Keep UI previews
         if: always()
@@ -79,6 +107,7 @@ jobs:
           subject-path: |
             bin/MD301Plus-Setup.exe
             bin/MD301Plus-Portable.zip
+            ${{ steps.msix.outputs.path }}
 
       - uses: actions/upload-artifact@v7
         with:
@@ -87,6 +116,7 @@ jobs:
             bin/MD301Plus-Setup.exe
             bin/MD301Plus-Portable.zip
             bin/MD301Plus-SHA256.txt
+            ${{ steps.msix.outputs.path }}
           if-no-files-found: error
 
   release:
@@ -107,6 +137,7 @@ jobs:
         run: |
           gh attestation verify MD301Plus-Setup.exe --repo "$GITHUB_REPOSITORY"
           gh attestation verify MD301Plus-Portable.zip --repo "$GITHUB_REPOSITORY"
+          gh attestation verify "packages/MD301Plus-${GITHUB_REF_NAME#v}.0.msix" --repo "$GITHUB_REPOSITORY"
 
       - name: Create the GitHub release
         env:
@@ -114,8 +145,9 @@ jobs:
         run: >
           gh release create "$GITHUB_REF_NAME" MD301Plus-Setup.exe
           MD301Plus-Portable.zip MD301Plus-SHA256.txt
+          "packages/MD301Plus-${GITHUB_REF_NAME#v}.0.msix"
           --repo "$GITHUB_REPOSITORY"
           --title "MD301 Plus $GITHUB_REF_NAME"
-          --notes "Download either the installer or portable ZIP below. Both are built and tested by GitHub Actions; SHA-256 checksums are attached. Windows may still show a SmartScreen warning because the files are not code-signed and are new or uncommon downloads."
+          --notes "For Windows, download the installer or portable ZIP. The versioned unsigned MSIX is for manual upload to Microsoft Partner Center, not local installation. SHA-256 checksums are attached. Windows may warn about the unsigned desktop downloads."
           --generate-notes
           --verify-tag
