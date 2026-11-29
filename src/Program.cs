@@ -88,7 +88,7 @@ namespace MD301Plus
         private RingSettings settings;
         private RingSettings batteryDisplaySettings;
         private string detectedMouse = RingSettings.MD301;
-        private SettingsForm editor;
+        private volatile SettingsForm editor;
         private TriggerRegistration registration;
         private RingAction pendingAction;
         private IntPtr pendingTarget;
@@ -124,7 +124,7 @@ namespace MD301Plus
             icon = CreateIcon();
             ring = new RingForm { Icon = icon };
             ring.ActionChosen += ChooseAction;
-            ring.CaptureClosed += delegate { if (mouseRearmDeferred) RearmSavedMouse(); };
+            ring.CaptureClosed += FinishDeferredMouseRearm;
             battery = new MouseBattery();
             battery.Changed += ShowBattery;
             logitechBattery = new MouseBattery(LogitechBatteryReader.Read, true, retainStale: false, device: "G305 X SUPERLIGHT");
@@ -294,6 +294,7 @@ namespace MD301Plus
             if (editor == null || editor.IsDisposed)
             {
                 editor = new SettingsForm(settings, ApplySettings, ShowPreview, PauseTriggerForSetup, ResumeSavedTrigger, pausedForSetup);
+                editor.ButtonCaptureClosed += FinishDeferredMouseRearm;
                 editor.ResumeOnCloseFailed += delegate(Exception error) { ReportActionError("Cannot resume the saved ring", error); };
                 editor.Icon = icon;
                 editor.SetBatteryReading(battery.Reading, logitechBattery.Reading);
@@ -383,14 +384,14 @@ namespace MD301Plus
         {
             mouseRearmDeferred = false;
             if (disposed || exitRequested || registration == null || !registration.UsesMouse) return;
-            if (ring.HasCapture) { mouseRearmDeferred = true; return; }
+            if (HasPriorityMouseCapture()) { mouseRearmDeferred = true; return; }
             TriggerRegistration current = registration;
             Action<Exception, bool> completed = delegate(Exception error, bool deferred)
             {
                 if (disposed || exitRequested || registration != current) return;
                 if (deferred)
                 {
-                    if (ring.HasCapture) mouseRearmDeferred = true;
+                    if (HasPriorityMouseCapture()) mouseRearmDeferred = true;
                     else RearmSavedMouse();
                     return;
                 }
@@ -399,11 +400,22 @@ namespace MD301Plus
             };
             try
             {
-                current.RearmMouse(completed, delegate { return ring.HasCapture; });
+                current.RearmMouse(completed, HasPriorityMouseCapture);
             }
             catch (ExternalException error) { completed(error, false); }
             catch (InvalidOperationException error) { completed(error, false); }
             catch (InvalidAsynchronousStateException error) { completed(error, false); }
+        }
+
+        private bool HasPriorityMouseCapture()
+        {
+            SettingsForm current = editor;
+            return ring.HasCapture || (current != null && current.IsCapturingButton);
+        }
+
+        private void FinishDeferredMouseRearm()
+        {
+            if (mouseRearmDeferred) RearmSavedMouse();
         }
 
         private void InvalidateMouseGestures()

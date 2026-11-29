@@ -50,7 +50,9 @@ namespace MD301Plus
         private BatteryReading md301Battery;
         private BatteryReading g305Battery;
         private string detectedMouse = RingSettings.MD301;
-        internal bool IsCapturingButton { get; private set; }
+        private volatile bool capturingButton;
+        internal bool IsCapturingButton { get { return capturingButton; } }
+        internal event Action ButtonCaptureClosed;
         internal bool HasActiveDialog { get { return confirmingClose || IsCapturingButton || HasModalEditor; } }
         internal event Action<Exception> ResumeOnCloseFailed;
         internal bool IsSetupPaused { get; private set; }
@@ -618,7 +620,7 @@ namespace MD301Plus
 
         private void CaptureButton()
         {
-            IsCapturingButton = true;
+            capturingButton = true;
             try
             {
                 using (ButtonCaptureForm captureForm = new ButtonCaptureForm())
@@ -629,7 +631,12 @@ namespace MD301Plus
             }
             catch (Win32Exception ex) { AppLog.ShowError(this, "Cannot detect button", ex); }
             catch (InvalidOperationException ex) { AppLog.ShowError(this, "Cannot detect button", ex); }
-            finally { IsCapturingButton = false; }
+            finally
+            {
+                capturingButton = false;
+                Action closed = ButtonCaptureClosed;
+                if (closed != null) closed();
+            }
         }
 
         private void EditSelected()

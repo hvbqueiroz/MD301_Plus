@@ -328,12 +328,15 @@ namespace MD301Plus
         {
             if (Handle == IntPtr.Zero) throw new ObjectDisposedException("MouseButtonListener");
             if (worker != null) throw new InvalidOperationException("The mouse-button listener is already running.");
-            worker = new HookThread(delegate { hook = InstallHook(); }, ReleaseHook);
+            worker = new HookThread(delegate
+            {
+                lock (Native.MouseHookOrder) hook = InstallHook();
+            }, ReleaseHook);
         }
 
         internal bool IsRunning { get { return worker != null && worker.IsRunning; } }
 
-        internal void Rearm(Action<Exception, bool> completed, Func<bool> menuHasCapture = null)
+        internal void Rearm(Action<Exception, bool> completed, Func<bool> hasPriorityCapture = null)
         {
             if (!IsRunning) throw new InvalidOperationException("The mouse input listener stopped. Choose Resume saved ring to restart it.");
             if (rearming)
@@ -347,8 +350,8 @@ namespace MD301Plus
                 lock (Native.MouseHookOrder)
                 {
                     if (disposed) return;
-                    // A later hook gets first refusal. Never move ahead of an active menu.
-                    deferred = menuHasCapture != null && menuHasCapture();
+                    // A later hook gets first refusal. Never move ahead of a temporary capture.
+                    deferred = hasPriorityCapture != null && hasPriorityCapture();
                     if (!deferred) ReplaceHook();
                 }
             }, delegate(Exception error)
@@ -680,14 +683,14 @@ namespace MD301Plus
             return true;
         }
 
-        internal void RearmMouse(Action<Exception, bool> completed, Func<bool> menuHasCapture)
+        internal void RearmMouse(Action<Exception, bool> completed, Func<bool> hasPriorityCapture)
         {
             if (mouse == null) throw new InvalidOperationException("The mouse input listener is unavailable. Choose Resume saved ring to restart it.");
             MouseButtonListener listener = mouse;
             listener.Rearm(delegate(Exception error, bool deferred)
             {
                 if (mouse == listener) completed(error, deferred);
-            }, menuHasCapture);
+            }, hasPriorityCapture);
         }
 
         internal void InvalidateMouseGestures() { if (mouse != null) mouse.InvalidateGestures(); }

@@ -461,9 +461,10 @@ requirements still apply, such as enabling clipboard history.
   the editor. A listener still stopping must finish before a replacement starts.
   Saving the current assignment or resuming/unlocking Windows refreshes the
   persistent mouse hook in the background without re-registering keyboard
-  hotkeys. An open ring keeps priority until it closes. Saving preserves
-  in-progress gestures; sleep or session changes discard them because the
-  listener may have missed a button release. If the listener thread has stopped,
+  hotkeys. The ring and button-detection dialog keep input priority until
+  they close. Saving with a healthy hook preserves in-progress gestures;
+  sleep or session changes discard them because the listener may have missed
+  a button release. If the listener thread has stopped,
   use **Resume saved ring** in the tray or save the assignment again.
   Number keys and Escape already held when the ring opens stay with the original
   app until released; only a fresh captured press/release selects an action.

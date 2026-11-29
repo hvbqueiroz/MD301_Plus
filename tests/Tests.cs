@@ -1982,6 +1982,28 @@ namespace MD301Plus.Tests
                 overlay.CloseMenu();
                 PumpUntil(delegate { return !(bool)rearmingField.GetValue(stillRunning) && (IntPtr)hookField.GetValue(stillRunning) != hook; },
                     "Closing the menu completes the deferred mouse rearm");
+                application.TrayMenu.Items.Cast<ToolStripItem>().Single(item => item.Text == "Settings...").PerformClick();
+                SettingsForm inputEditor = Application.OpenForms.OfType<SettingsForm>().Single();
+                hook = (IntPtr)hookField.GetValue(stillRunning);
+                bool captureKeptPriority = false;
+                using (System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 20 })
+                {
+                    timer.Tick += delegate
+                    {
+                        ButtonCaptureForm detecting = Application.OpenForms.OfType<ButtonCaptureForm>().FirstOrDefault();
+                        if (detecting == null) return;
+                        timer.Stop();
+                        SendMessage(lifetime, LifetimeWindow.SessionMessage, new IntPtr(LifetimeWindow.SessionUnlock), IntPtr.Zero);
+                        captureKeptPriority = !(bool)rearmingField.GetValue(stillRunning) && (IntPtr)hookField.GetValue(stillRunning) == hook;
+                        detecting.Close();
+                    };
+                    timer.Start();
+                    typeof(SettingsForm).GetMethod("CaptureButton", privateInstance).Invoke(inputEditor, null);
+                }
+                Check(captureKeptPriority, "Session recovery leaves the button-detection dialog ahead of the persistent hook");
+                PumpUntil(delegate { return !(bool)rearmingField.GetValue(stillRunning) && (IntPtr)hookField.GetValue(stillRunning) != hook; },
+                    "Closing button detection completes the deferred mouse rearm");
+                inputEditor.Close();
                 Check(mouseField.GetValue(registration) == stillRunning && registration.IsActive,
                     "Rearming the native hook keeps the same listener and an active registration");
                 Throws<Win32Exception>(delegate { probe.Register(oldTrigger); }, "Hotkey remains registered after mouse recovery");

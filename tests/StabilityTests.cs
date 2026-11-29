@@ -350,7 +350,7 @@ namespace MD301Plus.Tests
             Exception failure = null;
             bool complete = false, timedOut = false;
             using (ManualResetEvent stalled = new ManualResetEvent(false))
-            using (ManualResetEvent release = new ManualResetEvent(false))
+            using (ManualResetEventSlim release = new ManualResetEventSlim())
             using (MouseButtonListener listener = new MouseButtonListener(MouseButtonTrigger.Back, delegate { triggers++; },
                 send: delegate(uint count, Native.Input[] input, int size)
                 {
@@ -364,7 +364,12 @@ namespace MD301Plus.Tests
                     BindingFlags.Instance | BindingFlags.NonPublic).GetValue(listener);
                 Check(listener.ProcessMouseEvent(down, back) && listener.ProcessMouseEvent(down, forward),
                     "The listener owns the trigger press and deferred navigation tap before rearm");
-                worker.RunAsync(delegate { stalled.Set(); release.WaitOne(8000); }, delegate { });
+                worker.RunAsync(delegate
+                {
+                    Stopwatch stall = Stopwatch.StartNew();
+                    stalled.Set();
+                    while (!release.IsSet && stall.ElapsedMilliseconds < 8000) Thread.Sleep(10);
+                }, delegate { });
                 try
                 {
                     Check(stalled.WaitOne(1500), "The hook worker is not ready to process recovery");
