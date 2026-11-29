@@ -12,6 +12,8 @@ namespace MD301Plus
 {
     internal delegate BatteryRead LogitechReceiverQuery(string path, out int percent, out bool identified);
 
+    internal enum PollingRateControl { ReadOnly, Adjustable, Onboard }
+
     internal static class LogitechBatteryReader
     {
         private const int ReportLength = 20;
@@ -82,14 +84,14 @@ namespace MD301Plus
             });
         }
 
-        internal static int PollingRate(bool cycle, out bool canCycle)
+        internal static int PollingRate(bool cycle, out PollingRateControl control)
         {
             lock (deviceLock)
             {
                 string receiver = null;
                 int unused;
                 bool identified;
-                canCycle = false;
+                control = PollingRateControl.ReadOnly;
                 BatteryRead found = ReadReceivers(FindReceivers(), delegate(string path, out int percent, out bool named)
                 {
                     percent = MouseBattery.Unknown;
@@ -111,6 +113,7 @@ namespace MD301Plus
                     Stopwatch clock = Stopwatch.StartNew();
                     if (Identify(handle, clock) != BatteryRead.Ok)
                         throw new IOException("The G305 X SUPERLIGHT no longer responds.");
+                    clock.Restart();
                     bool verifying = false;
                     return PollingRate(cycle, delegate(byte feature, byte function, byte first, byte second)
                     {
@@ -125,22 +128,36 @@ namespace MD301Plus
                             throw new IOException("The mouse rejected the polling rate request.");
                         if (function == 3) verifying = true;
                         return reply;
-                    }, out canCycle);
+                    }, out control);
                 }
             }
         }
 
-        internal static int PollingRate(bool cycle, Func<byte, byte, byte, byte, byte[]> query, out bool canCycle)
+        internal static int PollingRate(bool cycle, Func<byte, byte, byte, byte, byte[]> query, out PollingRateControl control)
         {
-            canCycle = false;
+            control = PollingRateControl.ReadOnly;
             byte feature = RequirePollingReply(query(0, 0, 0x80, 0x61))[4];
             if (feature == 0) return 0;
             byte supported = RequirePollingReply(query(feature, 1, 0, 0))[5];
             byte current = RequirePollingReply(query(feature, 2, 1, 0))[4]; // LIGHTSPEED wireless
             int[] rates = { 125, 250, 500, 1000, 2000, 4000, 8000 };
             if (current >= rates.Length) throw new IOException("The mouse returned an unknown polling rate.");
-            canCycle = (supported & 0x0E) == 0x0E;
-            if (cycle && canCycle)
+            if ((supported & 0x0E) != 0x0E) return rates[current];
+
+            byte profiles = RequirePollingReply(query(0, 0, 0x81, 0))[4];
+            if (profiles != 0)
+            {
+                byte mode = RequirePollingReply(query(profiles, 2, 0, 0))[4];
+                // On-board profiles own the rate; firmware rejects live writes while one is active.
+                if (mode == 1)
+                {
+                    control = PollingRateControl.Onboard;
+                    return rates[current];
+                }
+                if (mode != 2) throw new IOException("The mouse returned an unknown on-board profile mode.");
+            }
+            control = PollingRateControl.Adjustable;
+            if (cycle)
             {
                 byte next = (byte)(current == 1 || current == 2 ? current + 1 : 1);
                 RequirePollingReply(query(feature, 3, next, 0), true);
@@ -153,15 +170,15 @@ namespace MD301Plus
                 current = RequirePollingReply(confirmed, true)[4];
                 if (current != next) throw new IOException("The mouse did not apply the requested polling rate.");
             }
-                return rates[current];
-            }
+            return rates[current];
+        }
 
-            private static byte[] RequirePollingReply(byte[] reply, bool changing = false)
-            {
-                if (reply == null) throw new IOException(changing ? "The mouse did not confirm the polling rate change." :
-                    "The mouse did not respond. Wake it and retry.");
-                return reply;
-            }
+        private static byte[] RequirePollingReply(byte[] reply, bool changing = false)
+        {
+            if (reply == null) throw new IOException(changing ? "The mouse did not confirm the polling rate change." :
+                "The mouse did not respond. Wake it and retry.");
+            return reply;
+        }
 
         internal static ushort ReceiverProduct(string path)
         {

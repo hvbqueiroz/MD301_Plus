@@ -169,7 +169,7 @@ namespace MD301Plus
 
     internal sealed class RingForm : Form
     {
-        internal delegate int ReadPollingRate(bool cycle, out bool canCycle);
+        internal delegate int ReadPollingRate(bool cycle, out PollingRateControl control);
         private readonly Timer focusTimer;
         private readonly WindowsFormsSynchronizationContext ui;
         private readonly ReadPollingRate pollingRate;
@@ -185,6 +185,7 @@ namespace MD301Plus
         private bool preview;
         private bool mediaActive;
         private int generation;
+        private int confirmedPollingRate;
         private bool pollingHub, pollingBusy, canCycle, pollingFailed;
         private string pollingText, pollingHint, pollingError;
         internal event Action<RingAction, IntPtr, bool> ActionChosen;
@@ -359,6 +360,7 @@ namespace MD301Plus
             bool usePollingHub = (!isPreview || allowMediaActions) && settings.MouseModel == RingSettings.G305X;
             pollingHub = usePollingHub;
             canCycle = pollingFailed = false;
+            confirmedPollingRate = 0;
             pollingText = "Reading...";
             pollingHint = pollingError = null;
             AccessibleDescription = Description;
@@ -486,11 +488,11 @@ namespace MD301Plus
             ThreadPool.QueueUserWorkItem(delegate
             {
                 int rate = 0;
-                bool supported = false;
+                PollingRateControl control = PollingRateControl.ReadOnly;
                 Exception failure = null;
-                try { rate = pollingRate(cycle, out supported); }
+                try { rate = pollingRate(cycle, out control); }
                 catch (Exception error) { failure = error; }
-                if (failure != null) AppLog.Error("Checking G305 X polling rate", failure);
+                if (failure != null) AppLog.Error((cycle ? "Switching" : "Reading") + " G305 X polling rate", failure);
                 try
                 {
                     ui.Post(delegate
@@ -502,11 +504,19 @@ namespace MD301Plus
                             RefreshPollingRate(false);
                             return;
                         }
-                        canCycle = failure == null && supported;
                         pollingFailed = failure != null;
-                        pollingText = rate > 0 ? rate + " Hz" : "Unavailable";
-                        pollingHint = canCycle ? "Click to switch" : pollingFailed ? "Click to retry" : "Not adjustable";
-                        pollingError = pollingFailed ? failure.Message : canCycle ? null : rate == 0 ?
+                        canCycle = !pollingFailed && control == PollingRateControl.Adjustable;
+                        if (!pollingFailed) confirmedPollingRate = rate;
+                        pollingText = confirmedPollingRate > 0 ?
+                            confirmedPollingRate + (pollingFailed ? " Hz*" : " Hz") : "Unavailable";
+                        bool onboard = !pollingFailed && control == PollingRateControl.Onboard;
+                        pollingHint = pollingFailed ? "Click to retry" : canCycle ? "Click to switch" :
+                            onboard ? "On-board mode" : "Not adjustable";
+                        pollingError = pollingFailed ? failure.Message +
+                            (confirmedPollingRate > 0 ? " Showing the last confirmed rate." : "") :
+                            onboard ? "Turn off On-Board Memory Mode in Logitech G HUB, then reopen the ring. " +
+                                "MD301 Plus does not change your profiles." :
+                            canCycle ? null : rate == 0 ?
                             "This connection does not expose adjustable polling rates." :
                             "This connection must support 250, 500, and 1000 Hz to switch polling rates.";
                         UpdateToolTip(Cursor.Position);

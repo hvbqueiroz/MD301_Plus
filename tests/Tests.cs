@@ -1583,24 +1583,32 @@ namespace MD301Plus.Tests
 
         private static void TestG305PollingRate()
         {
-            byte current = 3, supported = 0x0F;
+            byte current = 3, supported = 0x0F, profileMode = 1;
             int writes = 0;
-            bool apply = true, canCycle;
+            bool apply = true;
+            PollingRateControl control;
             Func<byte, byte, byte, byte, byte[]> query = delegate(byte feature, byte function, byte first, byte second)
             {
                 byte[] reply = new byte[20];
                 if (feature == 0)
                 {
-                    Check(function == 0 && first == 0x80 && second == 0x61, "Discover the extended polling feature");
-                    reply[4] = 14;
+                    Check(function == 0, "Resolve a feature through HID++ IRoot");
+                    if (first == 0x80 && second == 0x61) reply[4] = 14;
+                    else if (first == 0x81 && second == 0) reply[4] = 15;
+                    else throw new TestFailure("Unexpected polling feature");
                 }
-                else if (function == 1) reply[5] = supported;
-                else if (function == 2)
+                else if (feature == 15)
+                {
+                    Check(function == 2 && first == 0 && second == 0, "Read but never change the on-board mode");
+                    reply[4] = profileMode;
+                }
+                else if (feature == 14 && function == 1) reply[5] = supported;
+                else if (feature == 14 && function == 2)
                 {
                     Check(first == 1, "Read the wireless report rate");
                     reply[4] = current;
                 }
-                else if (function == 3)
+                else if (feature == 14 && function == 3)
                 {
                     writes++;
                     if (apply) current = first;
@@ -1608,17 +1616,26 @@ namespace MD301Plus.Tests
                 else throw new TestFailure("Unexpected polling request");
                 return reply;
             };
-            Check(LogitechBatteryReader.PollingRate(false, query, out canCycle) == 1000 && canCycle && writes == 0,
+            Check(LogitechBatteryReader.PollingRate(true, query, out control) == 1000 &&
+                control == PollingRateControl.Onboard && writes == 0,
+                "A click in on-board mode returns the current rate without sending a write");
+            profileMode = 0xFF;
+            Throws<IOException>(delegate { LogitechBatteryReader.PollingRate(true, query, out control); },
+                "An unknown on-board mode prevents a write");
+            profileMode = 2;
+            Check(LogitechBatteryReader.PollingRate(false, query, out control) == 1000 &&
+                control == PollingRateControl.Adjustable && writes == 0,
                 "Reading the current polling rate does not change it");
             foreach (int rate in new[] { 250, 500, 1000 })
-                Check(LogitechBatteryReader.PollingRate(true, query, out canCycle) == rate && canCycle,
+                Check(LogitechBatteryReader.PollingRate(true, query, out control) == rate && control == PollingRateControl.Adjustable,
                     "The polling cycle returns the verified rate: " + rate);
             supported = 0x0A;
-            Check(LogitechBatteryReader.PollingRate(true, query, out canCycle) == 1000 && !canCycle && writes == 3,
+            Check(LogitechBatteryReader.PollingRate(true, query, out control) == 1000 &&
+                control == PollingRateControl.ReadOnly && writes == 3,
                 "A connection missing a requested rate remains read-only");
             supported = 0x0F;
             apply = false;
-            Throws<IOException>(delegate { LogitechBatteryReader.PollingRate(true, query, out canCycle); },
+            Throws<IOException>(delegate { LogitechBatteryReader.PollingRate(true, query, out control); },
                 "A mouse that acknowledges but does not apply the rate is reported as a failure");
 
             apply = true;
@@ -1631,10 +1648,11 @@ namespace MD301Plus.Tests
                     return query(feature, function, first, second);
                 };
                 if (failures == 1)
-                    Check(LogitechBatteryReader.PollingRate(true, busy, out canCycle) == 250 && canCycle,
+                    Check(LogitechBatteryReader.PollingRate(true, busy, out control) == 250 &&
+                        control == PollingRateControl.Adjustable,
                         "A busy confirmation is retried and returns the verified rate");
                 else
-                    Throws<IOException>(delegate { LogitechBatteryReader.PollingRate(true, busy, out canCycle); },
+                    Throws<IOException>(delegate { LogitechBatteryReader.PollingRate(true, busy, out control); },
                         "A second busy confirmation fails");
                 Check(confirmations == 2 && writes == previousWrites + 1,
                     "Confirmation gets at most one retry without repeating the set");
@@ -1650,7 +1668,7 @@ namespace MD301Plus.Tests
                 };
                 Throws<IOException>(delegate
                 {
-                    try { LogitechBatteryReader.PollingRate(true, busy, out canCycle); }
+                    try { LogitechBatteryReader.PollingRate(true, busy, out control); }
                     catch (IOException error)
                     {
                         Check(error.Message.Contains(unanswered == 2 ? "Wake it" : "confirm the polling rate change"),
@@ -1665,17 +1683,26 @@ namespace MD301Plus.Tests
             RingSettings settings = RingSettings.CreateDefault();
             settings.MouseModel = RingSettings.G305X;
             int changes = 0;
-            using (RingForm ring = new RingForm(delegate(bool cycle, out bool adjustable)
+            bool onboard = true;
+            using (RingForm ring = new RingForm(delegate(bool cycle, out PollingRateControl availability)
             {
-                adjustable = true;
+                availability = onboard ? PollingRateControl.Onboard : PollingRateControl.Adjustable;
                 if (cycle) System.Threading.Interlocked.Increment(ref changes);
                 return cycle ? 250 : 1000;
             }))
             {
                 ring.ShowMenu(settings, IntPtr.Zero, true, null, true);
                 AccessibleObject hub = ring.AccessibilityObject.GetChild(RingGeometry.ActionCount);
-                PumpUntil(delegate { return hub.Name.Contains("1000 Hz"); }, "The hub displays the confirmed device rate");
+                PumpUntil(delegate { return hub.Name.Contains("On-board mode"); }, "The center detects on-board mode");
+                Check(hub.Name.Contains("1000 Hz") && hub.Name.Contains("G HUB") &&
+                    (hub.State & AccessibleStates.Unavailable) != 0, "The read-only hub preserves the rate and explains how to switch");
                 Point center = new Point(ring.Width / 2, ring.Height / 2);
+                ClickWithoutHook(ring, center);
+                Pump(50);
+                Check(ring.Visible && changes == 0, "Clicking the on-board rate does not write or close the ring");
+                onboard = false;
+                ring.ShowMenu(settings, IntPtr.Zero, true, null, true);
+                PumpUntil(delegate { return hub.Name.Contains("1000 Hz"); }, "The hub displays the confirmed device rate");
                 ClickWithoutHook(ring, center);
                 PumpUntil(delegate { return hub.Name.Contains("250 Hz"); }, "Clicking the center switches polling rate");
                 Check(ring.Visible && changes == 1, "The center action keeps the ring open");
@@ -1685,8 +1712,34 @@ namespace MD301Plus.Tests
                 PumpUntil(delegate { return !ring.Visible; }, "The preview center still cancels");
                 Check(changes == 1, "Preview never changes the hardware rate");
             }
+            TestPollingRateFailedSwitch(settings);
             TestPollingRateReopen(settings);
             Console.WriteLine("PASS: verified G305 polling cycle, center action, and inert preview");
+        }
+
+        private static void TestPollingRateFailedSwitch(RingSettings settings)
+        {
+            int writes = 0;
+            using (RingForm ring = new RingForm(delegate(bool cycle, out PollingRateControl availability)
+            {
+                availability = PollingRateControl.Adjustable;
+                if (!cycle) return writes == 0 ? 1000 : 250;
+                Interlocked.Increment(ref writes);
+                throw new IOException("Polling write was not confirmed");
+            }))
+            {
+                ring.ShowMenu(settings, IntPtr.Zero, true, null, true);
+                AccessibleObject hub = ring.AccessibilityObject.GetChild(RingGeometry.ActionCount);
+                PumpUntil(delegate { return hub.Name.Contains("1000 Hz"); }, "The initial rate is ready");
+                Point center = new Point(ring.Width / 2, ring.Height / 2);
+                ClickWithoutHook(ring, center);
+                PumpUntil(delegate { return hub.Name.Contains("Click to retry"); }, "The failed write offers a read-only retry");
+                Check(hub.Name.Contains("1000 Hz*") && hub.Name.Contains("last confirmed rate"),
+                    "A failed change keeps the last confirmed rate without presenting it as current");
+                ClickWithoutHook(ring, center);
+                PumpUntil(delegate { return hub.Name.Contains("250 Hz"); }, "Retry displays the independently confirmed rate");
+                Check(writes == 1, "An uncertain change is not sent again during retry");
+            }
         }
 
         private static void TestPollingRateReopen(RingSettings settings)
@@ -1694,10 +1747,10 @@ namespace MD301Plus.Tests
             int calls = 0, writes = 0;
             using (ManualResetEventSlim writing = new ManualResetEventSlim())
             using (ManualResetEventSlim release = new ManualResetEventSlim())
-            using (RingForm ring = new RingForm(delegate(bool cycle, out bool adjustable)
+            using (RingForm ring = new RingForm(delegate(bool cycle, out PollingRateControl availability)
             {
                 int call = Interlocked.Increment(ref calls);
-                adjustable = true;
+                availability = PollingRateControl.Adjustable;
                 if (cycle)
                 {
                     Interlocked.Increment(ref writes);
