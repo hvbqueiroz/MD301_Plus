@@ -6,6 +6,12 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      store_action:
+        description: Microsoft Store action (main only)
+        type: choice
+        options: [none, check_access, submit]
+        default: none
 
 permissions:
   contents: read
@@ -13,6 +19,7 @@ permissions:
 jobs:
   build:
     name: Build, test and package
+    if: github.event_name != 'workflow_dispatch' || inputs.store_action != 'check_access'
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -23,8 +30,14 @@ jobs:
       run:
         # Windows PowerShell 5.1 provides the .NET Framework C# compiler used by build.ps1.
         shell: powershell
+    outputs:
+      store-version: ${{ steps.store.outputs.version }}
+      store-release: ${{ steps.store.outputs.release }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Install Inno Setup 6.5.2 or later
         run: |
@@ -77,6 +90,56 @@ jobs:
           .\tests\Package.Tests.ps1 -Package $package
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ('path=' + $package.Replace('\', '/')) -Encoding UTF8
 
+      - name: Validate Store release inputs
+        id: store
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
+          STORE_ACTION: ${{ inputs.store_action }}
+          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_MSIX: ${{ steps.msix.outputs.path }}
+        run: |
+          $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path bin\MD301Plus.exe).ProviderPath).ProductVersion
+          $release = $false
+          if ($env:BASE_SHA -match '^[a-f0-9]{40}$' -and $env:BASE_SHA -ne ('0' * 40)) {
+            $baseAssembly = (git show "$($env:BASE_SHA):src/AssemblyInfo.cs") -join "`n"
+            if ($LASTEXITCODE -ne 0 -or $baseAssembly -notmatch 'AssemblyInformationalVersion\("(\d+\.\d+\.\d+)"\)') {
+              throw 'Could not identify the Store release base version.'
+            }
+            $baseVersion = [version]$Matches[1]
+            if ([version]$version -lt $baseVersion) { throw 'The app version must not go backwards.' }
+            $release = [version]$version -gt $baseVersion
+          }
+          if (!$release -and $env:STORE_ACTION -ne 'submit') { return }
+          if ([version]$version -le [version]'1.3.2') { throw 'Store automation starts after version 1.3.2.' }
+          $notes = "store\release-notes\$version.txt"
+          if (!(Test-Path -LiteralPath $notes -PathType Leaf)) { throw "Add reviewable Store release notes in $notes." }
+          if (!$env:STORE_MSIX) { throw 'Configure the Store identity variables to build and test the release MSIX.' }
+          $bundle = 'bin\store-submission'
+          New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+          Copy-Item -LiteralPath $notes -Destination (Join-Path $bundle 'release-notes.txt')
+          Copy-Item -LiteralPath ($env:STORE_MSIX.Replace('/', '\')) -Destination $bundle
+          Copy-Item -LiteralPath 'bin\MD301Plus-Store-Icon-300x300.png' -Destination (Join-Path $bundle "MD301Plus-Store-Icon-$version.png")
+          .\tools\Store-Release.ps1 -Mode Validate -Version $version -Bundle $bundle
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$version" -Encoding UTF8
+          if ($release) { Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value 'release=true' -Encoding UTF8 }
+
+      - name: Test the Store submission workflow without credentials
+        if: steps.msix.outputs.path != ''
+        env:
+          STORE_MSIX: ${{ steps.msix.outputs.path }}
+          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+        run: .\tests\Store-Release.Tests.ps1 -Package $env:STORE_MSIX -Icon bin\MD301Plus-Store-Icon-300x300.png
+
+      - name: Retain the validated Store submission bundle
+        if: steps.store.outputs.version != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: MD301Plus-Store-Submission
+          path: bin/store-submission/
+          if-no-files-found: error
+
       - name: Package portable app and SHA-256 checksums
         env:
           STORE_MSIX: ${{ steps.msix.outputs.path }}
@@ -118,6 +181,78 @@ jobs:
             bin/MD301Plus-SHA256.txt
             ${{ steps.msix.outputs.path }}
           if-no-files-found: error
+
+  check-store-access:
+    name: Verify Microsoft Store access (read-only)
+    if: >-
+      github.repository == 'hvbqueiroz/MD301_Plus' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && inputs.store_action == 'check_access'
+    runs-on: windows-latest
+    timeout-minutes: 8
+    environment: microsoft-store
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Read the published and pending Store submission
+        shell: powershell
+        env:
+          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_TENANT_ID: ${{ secrets.STORE_TENANT_ID }}
+          STORE_CLIENT_ID: ${{ secrets.STORE_CLIENT_ID }}
+          STORE_CLIENT_SECRET: ${{ secrets.STORE_CLIENT_SECRET }}
+        run: .\tools\Store-Release.ps1 -Mode CheckAccess
+
+  submit-store:
+    name: Submit Microsoft Store update
+    if: >-
+      github.repository == 'hvbqueiroz/MD301_Plus' && github.ref == 'refs/heads/main' &&
+      vars.STORE_AUTO_SUBMIT == 'true' &&
+      ((github.event_name == 'push' && needs.build.outputs.store-release == 'true') ||
+      (github.event_name == 'workflow_dispatch' && inputs.store_action == 'submit'))
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    environment: microsoft-store
+    concurrency:
+      group: microsoft-store-submission
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Require protected main and verify automatic deployments came from a PR
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROTECTED_REF: ${{ github.ref_protected }}
+        run: |
+          if ($env:PROTECTED_REF -ne 'true') { throw 'Protect main and require pull requests and passing CI before enabling Store publishing.' }
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $merged = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/pulls" --paginate `
+              --jq '.[] | select(.merged_at) | [.base.ref,.merge_commit_sha] | @tsv'
+            if ($LASTEXITCODE -ne 0 -or "main`t$env:GITHUB_SHA" -notin $merged) {
+              throw 'This commit could not be verified as a pull request merged into main.'
+            }
+          }
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: MD301Plus-Store-Submission
+          path: bin/store-submission
+      - name: Submit the tested MSIX, release notes, and tile icon
+        shell: powershell
+        env:
+          STORE_VERSION: ${{ needs.build.outputs.store-version }}
+          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_TENANT_ID: ${{ secrets.STORE_TENANT_ID }}
+          STORE_CLIENT_ID: ${{ secrets.STORE_CLIENT_ID }}
+          STORE_CLIENT_SECRET: ${{ secrets.STORE_CLIENT_SECRET }}
+        run: .\tools\Store-Release.ps1 -Mode Submit -Version $env:STORE_VERSION -Bundle bin\store-submission
 
   release:
     name: Publish release
