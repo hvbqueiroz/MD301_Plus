@@ -88,4 +88,10 @@ if ($PackageAssetDirectory) {
             $bitmap.Dispose()
         }
     }
+    $tile = New-IconBitmap 300
+    try {
+        $tile.Save((Join-Path $OutputDirectory 'MD301Plus-Store-Icon-300x300.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $tile.Dispose()
+    }
 }
