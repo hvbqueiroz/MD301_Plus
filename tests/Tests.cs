@@ -1687,18 +1687,26 @@ namespace MD301Plus.Tests
                 RingSettings settings = RingSettings.CreateDefault();
                 foreach (int attempt in new[] { 0, 1, 2 })
                 {
-                    if (attempt != 0) settings.KeepRingOnTop = attempt == 1;
+                    bool expectRecovery = attempt == 1;
+                    if (attempt != 0) settings.KeepRingOnTop = expectRecovery;
                     ring.ShowMenu(settings, target.Handle, false);
                     Rectangle bounds = ring.Bounds;
                     Point center = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
                     Native.BringToTopmost(target.Handle);
                     Check(Native.TopLevelWindowAt(center) == target.Handle, "The foreground fullscreen window covers the open ring");
-                    if (settings.KeepRingOnTop)
+                    if (expectRecovery)
                         PumpUntil(delegate { return Native.TopLevelWindowAt(center) == ring.Handle; },
                             "Gaming visibility recovery raises the covered ring again");
                     else
                     {
-                        Pump(350);
+                        var timer = (System.Windows.Forms.Timer)typeof(RingForm)
+                            .GetField("focusTimer", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(ring);
+                        Stopwatch covered = Stopwatch.StartNew();
+                        bool checkedWhileCovered = false;
+                        EventHandler watchTick = delegate { if (covered.ElapsedMilliseconds >= 350) checkedWhileCovered = true; };
+                        timer.Tick += watchTick;
+                        try { PumpUntil(delegate { return checkedWhileCovered; }, "The ring timer ticks after the recovery deadline"); }
+                        finally { timer.Tick -= watchTick; }
                         Check(Native.TopLevelWindowAt(center) == target.Handle, "With recovery off the ring is not raised again");
                     }
                     Check(ring.Visible && !ring.ContainsFocus && Native.GetForegroundWindow() == target.Handle,
