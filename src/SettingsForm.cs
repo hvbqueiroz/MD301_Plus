@@ -38,7 +38,6 @@ namespace MD301Plus
         private readonly StartupRegistration startupRegistration;
         private readonly CheckBox startup;
         private readonly CheckBox horizontalScroll;
-        private readonly CheckBox keepRingOnTop;
         private bool updatingStartup;
         private EditorButton selectedButton;
         private string currentCategory = "Productivity";
@@ -106,18 +105,11 @@ namespace MD301Plus
             header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             header.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            TableLayoutPanel titleRow = new TableLayoutPanel
+            header.Controls.Add(new Label
             {
-                Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = 1
-            };
-            titleRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            titleRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            titleRow.Controls.Add(new Label
-            {
-                Text = "MD301 Plus", Font = new Font("Segoe UI Semibold", 22),
-                ForeColor = Theme.Accent, Dock = DockStyle.Fill, AutoEllipsis = true
+                Text = "MD301 Plus  /  Your action ring", Font = new Font("Segoe UI Semibold", 22),
+                ForeColor = Theme.Accent, Dock = DockStyle.Fill
             }, 0, 0);
-            header.Controls.Add(titleRow, 0, 0);
             FlowLayoutPanel headerOptions = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty
@@ -137,14 +129,6 @@ namespace MD301Plus
             horizontalScroll.CheckedChanged += delegate { MarkDirty("Horizontal scrolling changed. Save to apply it."); };
             headerOptions.Controls.Add(horizontalScroll);
             header.Controls.Add(headerOptions, 0, 1);
-            keepRingOnTop = new CheckBox
-            {
-                Name = "KeepRingOnTop", Text = "Keep action ring on top (gaming)",
-                Checked = settings.KeepRingOnTop, AutoSize = true, Anchor = AnchorStyles.Left,
-                AccessibleDescription = "Raise the ring again if it is covered, without taking focus. Use windowed or borderless mode for games."
-            };
-            keepRingOnTop.CheckedChanged += delegate { MarkDirty("Ring visibility changed. Save to apply it."); };
-            titleRow.Controls.Add(keepRingOnTop, 1, 0);
             header.Controls.Add(new Label
             {
                 Name = "AppVersion", Text = AppInfo.DisplayVersion, AutoSize = true,
@@ -692,7 +676,6 @@ namespace MD301Plus
             RingSettings result = new RingSettings
             {
                 Version = 1, Actions = ring.CopyActions(), HorizontalScroll = horizontalScroll.Checked,
-                KeepRingOnTop = keepRingOnTop.Checked,
                 MouseModel = mouseModel.SelectedIndex == 2 ? null : IsG305X ? RingSettings.G305X : RingSettings.MD301
             };
             switch (CurrentButton)

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -154,12 +153,7 @@ namespace MD301Plus
 
     internal sealed class RingForm : Form
     {
-        private const int VisibilityCheckMilliseconds = 200;
-        private const int MajorityOfVisibilityPoints = (RingGeometry.ActionCount + 1) / 2 + 1;
-        private const int MaximumConsecutiveCovers = 3;
         private readonly Timer focusTimer;
-        private readonly Stopwatch visibilityCheck = new Stopwatch();
-        private readonly Func<Point, IntPtr> windowAt;
         private readonly ToolTip batteryTip = new ToolTip { InitialDelay = 350, AutoPopDelay = 10000 };
         private RingGeometry geometry;
         private RingSettings settings;
@@ -172,10 +166,8 @@ namespace MD301Plus
         private bool preview;
         private bool mediaActive;
         private int generation;
-        private int consecutiveCovers;
         internal event Action<RingAction, IntPtr, bool> ActionChosen;
         internal event Action CaptureClosed;
-        internal event Action<Exception> OverlayFailed;
         internal bool HasCapture { get { return capture != null; } }
 
         internal int BatteryPercent
@@ -234,9 +226,8 @@ namespace MD301Plus
             }
         }
 
-        internal RingForm(Func<Point, IntPtr> windowAt = null)
+        internal RingForm()
         {
-            this.windowAt = windowAt ?? Native.TopLevelWindowAt;
             Text = "MD301 Plus action ring";
             AccessibleName = "MD301 Plus action ring";
             AccessibleDescription = Description;
@@ -250,22 +241,12 @@ namespace MD301Plus
             focusTimer.Tick += delegate
             {
                 RefreshBatteryStatus();
-                if (!preview && source != IntPtr.Zero)
-                {
-                    IntPtr foreground = Native.GetForegroundWindow();
-                    if (!Native.IsWindow(source) || foreground != source)
-                    {
-                        AppLog.Note("Closed the action ring: " + Native.Describe(foreground) + " replaced " +
-                            Native.Describe(source) + " in front.");
-                        CloseMenu();
-                        return;
-                    }
-                }
-                if (visibilityCheck.IsRunning && visibilityCheck.ElapsedMilliseconds >= VisibilityCheckMilliseconds)
-                {
-                    visibilityCheck.Restart();
-                    RestoreVisibility();
-                }
+                if (preview || source == IntPtr.Zero) return;
+                IntPtr foreground = Native.GetForegroundWindow();
+                if (Native.IsWindow(source) && foreground == source) return;
+                AppLog.Note("Closed the action ring: " + Native.Describe(foreground) + " replaced " +
+                    Native.Describe(source) + " in front.");
+                CloseMenu();
             };
         }
 
@@ -347,15 +328,10 @@ namespace MD301Plus
                 Show();
                 Native.BringToTopmost(Handle);
                 IntPtr cover;
-                // A mostly hidden ring would still consume input.
-                if (CountCoveredPoints(out cover) == MajorityOfVisibilityPoints)
-                {
-                    if (settings.KeepRingOnTop) throw HiddenRingError(cover);
+                if (MostlyHidden(out cover))
                     throw new InvalidOperationException("Windows is showing " + Native.Describe(cover) +
                         " above every app, so the action ring would be hidden. Close Start, Search or Task View, then try again.");
-                }
                 Invalidate();
-                if (settings.KeepRingOnTop) visibilityCheck.Start();
                 focusTimer.Start();
             }
             catch (Win32Exception)
@@ -370,56 +346,26 @@ namespace MD301Plus
             }
         }
 
-        private void RestoreVisibility()
-        {
-            IntPtr cover;
-            int coveredPoints = CountCoveredPoints(out cover);
-            consecutiveCovers = coveredPoints == MajorityOfVisibilityPoints ? consecutiveCovers + 1 : 0;
-            if (coveredPoints == 0) return;
-            Exception failure;
-            try
-            {
-                if (consecutiveCovers < MaximumConsecutiveCovers)
-                {
-                    Native.BringToTopmost(Handle);
-                    if (CountCoveredPoints(out cover) < MajorityOfVisibilityPoints) return;
-                }
-                failure = HiddenRingError(cover);
-            }
-            catch (Win32Exception error) { failure = error; }
-            CloseMenu();
-            Action<Exception> handler = OverlayFailed;
-            if (handler != null) handler(failure);
-            else AppLog.Error("Cannot keep the action ring visible", failure);
-        }
-
-        private static InvalidOperationException HiddenRingError(IntPtr cover)
-        {
-            string detail = cover == IntPtr.Zero ? "" : " above " + Native.Describe(cover);
-            return new InvalidOperationException("Windows could not show the action ring" +
-                detail + ". Close the covering window or switch the game to borderless or windowed mode.");
-        }
-
-        // Check the hub and action centers. Windows can keep some surfaces above the topmost band.
-        private int CountCoveredPoints(out IntPtr cover)
+        // Start, Search and Task View are drawn above every always-on-top window. A ring hidden under them
+        // would still capture the next click, so it is closed and reported instead.
+        private bool MostlyHidden(out IntPtr cover)
         {
             cover = IntPtr.Zero;
-            IntPtr ringWindow = Handle;
-            int hidden = 0;
-            for (int i = -1; i < RingGeometry.ActionCount; i++)
+            List<PointF> spots = new List<PointF> { geometry.Center };
+            for (int i = 0; i < RingGeometry.ActionCount; i++)
             {
-                PointF spot = geometry.Center;
-                if (i >= 0)
-                {
-                    RectangleF bubble = geometry.Bubble(i);
-                    spot = new PointF(bubble.X + bubble.Width / 2, bubble.Y + bubble.Height / 2);
-                }
-                IntPtr top = windowAt(new Point(geometry.Bounds.Left + (int)spot.X, geometry.Bounds.Top + (int)spot.Y));
-                if (top == ringWindow) continue;
-                if (top != IntPtr.Zero) cover = top;
-                if (++hidden == MajorityOfVisibilityPoints) break;
+                RectangleF bubble = geometry.Bubble(i);
+                spots.Add(new PointF(bubble.X + bubble.Width / 2, bubble.Y + bubble.Height / 2));
             }
-            return hidden;
+            int hidden = 0;
+            foreach (PointF spot in spots)
+            {
+                IntPtr top = Native.TopLevelWindowAt(new Point(geometry.Bounds.Left + (int)spot.X, geometry.Bounds.Top + (int)spot.Y));
+                if (top == Handle) continue;
+                hidden++;
+                if (top != IntPtr.Zero) cover = top;
+            }
+            return hidden * 2 > spots.Count;
         }
 
         private void SetHovered(int index)
@@ -469,8 +415,6 @@ namespace MD301Plus
         {
             unchecked { generation++; }
             focusTimer.Stop();
-            visibilityCheck.Reset();
-            consecutiveCovers = 0;
             if (IsHandleCreated)
             {
                 batteryTip.Hide(this);

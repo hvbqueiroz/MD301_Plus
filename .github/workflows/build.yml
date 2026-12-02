@@ -118,10 +118,6 @@ jobs:
           $bundle = 'bin\store-submission'
           New-Item -ItemType Directory -Force -Path $bundle | Out-Null
           Copy-Item -LiteralPath $notes -Destination (Join-Path $bundle 'release-notes.txt')
-          $description = "store\descriptions\$version.txt"
-          if (Test-Path -LiteralPath $description -PathType Leaf) {
-            Copy-Item -LiteralPath $description -Destination (Join-Path $bundle 'description.txt')
-          }
           Copy-Item -LiteralPath ($env:STORE_MSIX.Replace('/', '\')) -Destination $bundle
           Copy-Item -LiteralPath 'bin\MD301Plus-Store-Icon-300x300.png' -Destination (Join-Path $bundle "MD301Plus-Store-Icon-$version.png")
           .\tools\Store-Release.ps1 -Mode Validate -Version $version -Bundle $bundle
@@ -247,7 +243,7 @@ jobs:
         with:
           name: MD301Plus-Store-Submission
           path: bin/store-submission
-      - name: Submit the tested MSIX and Store listing updates
+      - name: Submit the tested MSIX, release notes, and tile icon
         shell: powershell
         env:
           STORE_VERSION: ${{ needs.build.outputs.store-version }}

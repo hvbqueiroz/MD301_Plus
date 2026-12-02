@@ -1,9 +1,0 @@
-Put your everyday shortcuts around your pointer. MD301 Plus is a customizable Windows action ring. Open it with a keyboard shortcut or a standard Back, Forward, or wheel-click button. No specific mouse is required for the ring.
-
-Arrange eight actions with drag and drop. Choose keyboard shortcuts, media and volume controls, or Windows commands. Add your own shortcuts or launch apps, files, folders, and websites. On mice with standard side buttons, you can optionally hold Back or Forward and roll the wheel to scroll sideways.
-
-Prefer to keep the ring in view while gaming? The optional keep-on-top setting brings it back to the front without taking focus if a windowed or borderless game covers it. True exclusive fullscreen may hide desktop overlays.
-
-Get battery readings and model-specific setup guidance for the ASUS ProArt MD301 and Logitech G305 X SUPERLIGHT with compatible connections. A keyboard trigger works without any mouse remapping.
-
-MD301 Plus runs in the notification area on Windows 10 version 2004 or later and Windows 11. It's free to use, with no ads, subscriptions, purchases, app account, or analytics. Settings and diagnostic logs stay on your PC. MD301 Plus is an independent project and is not affiliated with ASUS or Logitech.

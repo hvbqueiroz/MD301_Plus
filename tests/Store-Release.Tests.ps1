@@ -9,7 +9,6 @@ if ($packageName -notmatch '^MD301Plus-(\d+\.\d+\.\d+)\.0\.msix$') { throw 'Expe
 $testVersion = $Matches[1]
 $testIcon = "MD301Plus-Store-Icon-$testVersion.png"
 $testNotes = "Version $testVersion`nTested release notes."
-$newDescription = 'A customizable Windows action ring. No specific mouse is required.'
 $env:STORE_TENANT_ID = '11111111-1111-1111-1111-111111111111'
 $env:STORE_CLIENT_ID = '22222222-2222-2222-2222-222222222222'
 $env:STORE_CLIENT_SECRET = 'test-secret'
@@ -55,7 +54,7 @@ function Invoke-RestMethod {
             $update = ConvertFrom-Json -InputObject $Body
             $english = $update.listings.'en-us'.baseListing
             if ($Method -ne 'Put' -or $update.fileUploadUrl -or $update.id -or $update.status -or
-                $english.description -cne $expectedDescription -or $english.releaseNotes -cne $testNotes -or
+                $english.description -cne 'Keep the description' -or $english.releaseNotes -cne $testNotes -or
                 $update.listings.'fr-fr'.baseListing.releaseNotes -cne 'Unchanged' -or
                 $update.notesForCertification -cne 'Keep certification notes' -or $update.pricing.priceId -ne 'Free' -or
                 $update.visibility -ne 'Public' -or $update.targetPublishMode -ne 'Immediate' -or
@@ -95,13 +94,11 @@ try {
     foreach ($scenario in @(
         @{ name = 'validate'; mode = 'Validate' },
         @{ name = 'wrong notes version'; mode = 'Validate'; badNotes = $true; error = 'Store release notes must start' },
-        @{ name = 'blank description'; mode = 'Validate'; description = ' '; error = 'The Store description must be nonempty' },
         @{ name = 'read only'; mode = 'CheckAccess'; pending = '33'; output = 'Certification' },
         @{ name = 'already published'; current = $true; output = 'Skipped' },
         @{ name = 'pending draft'; pending = '33'; error = 'already pending' },
         @{ name = 'upload failure'; failUpload = $true; operations = 'Post,Put,Put'; error = 'Uploading the package and icon' },
-        @{ name = 'new package with unchanged description'; operations = 'Post,Put,Put,Post'; output = 'Submitted' },
-        @{ name = 'new package and description'; description = $newDescription; operations = 'Post,Put,Put,Post'; output = 'Submitted' }
+        @{ name = 'new package and listing'; operations = 'Post,Put,Put,Post'; output = 'Submitted' }
     )) {
         $calls = [Collections.Generic.List[string]]::new()
         $testFailures = [Collections.Generic.List[string]]::new()
@@ -111,14 +108,6 @@ try {
         $mode = if ($scenario.mode) { $scenario.mode } else { 'Submit' }
         $notesForScenario = if ($scenario.badNotes) { "Version 0.0.0`nOld release notes." } else { $testNotes }
         Set-Content -LiteralPath (Join-Path $testBundle.FullName 'release-notes.txt') -Value $notesForScenario -Encoding UTF8
-        $descriptionPath = Join-Path $testBundle.FullName 'description.txt'
-        $expectedDescription = 'Keep the description'
-        if ($scenario.ContainsKey('description')) {
-            $expectedDescription = $scenario.description
-            Set-Content -LiteralPath $descriptionPath -Value $expectedDescription -Encoding UTF8
-        } elseif (Test-Path -LiteralPath $descriptionPath) {
-            Remove-Item -LiteralPath $descriptionPath
-        }
         $failure = $null
         try { $result = & $submit -Mode $mode -Version $testVersion -Bundle $testBundle.FullName } catch { $failure = $_ }
         if ($testFailures.Count) { throw ($testFailures -join '; ') }
