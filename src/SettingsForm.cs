@@ -115,7 +115,7 @@ namespace MD301Plus
             titleRow.Controls.Add(new Label
             {
                 Text = "MD301 Plus  /  Your action ring", Font = new Font("Segoe UI Semibold", 22),
-                ForeColor = Theme.Accent, Dock = DockStyle.Fill
+                ForeColor = Theme.Accent, Dock = DockStyle.Fill, AutoEllipsis = true
             }, 0, 0);
             header.Controls.Add(titleRow, 0, 0);
             FlowLayoutPanel headerOptions = new FlowLayoutPanel

@@ -274,8 +274,9 @@ namespace MD301Plus.Tests
             Control options = header.GetControlFromPosition(0, 1);
             Label subtitle = (Label)options.Controls["SettingsSubtitle"];
             CheckBox sideways = (CheckBox)options.Controls["HorizontalScroll"];
-            Control titleRow = header.GetControlFromPosition(0, 0);
+            TableLayoutPanel titleRow = (TableLayoutPanel)header.GetControlFromPosition(0, 0);
             CheckBox keepOnTop = (CheckBox)titleRow.Controls["KeepRingOnTop"];
+            Label heading = (Label)titleRow.GetControlFromPosition(0, 0);
             Label version = (Label)header.GetControlFromPosition(1, 1);
             Check(version.Name == "AppVersion" && version.Visible && version.Text == AppInfo.DisplayVersion,
                 "Settings shows the app version");
@@ -288,6 +289,7 @@ namespace MD301Plus.Tests
                 Check(options.ClientRectangle.Contains(sideways.Bounds), "The horizontal scrolling checkbox fits beside " + text);
                 Check(keepOnTop.Visible && titleRow.ClientRectangle.Contains(keepOnTop.Bounds) &&
                     keepOnTop.Width >= keepOnTop.PreferredSize.Width, "The gaming option fits beside " + text);
+                Check(heading.PreferredWidth <= heading.Width, "The title still fits beside the gaming option and " + text);
                 Check(header.ClientRectangle.Contains(version.Bounds) && version.Width >= version.PreferredWidth &&
                     version.Left >= options.Right, text + " is fully visible beside the settings options (bounds " + version.Bounds + ")");
             }
@@ -1684,6 +1686,8 @@ namespace MD301Plus.Tests
                     "The borderless fullscreen test window is the foreground target");
                 Check(target.Bounds == screen, "The test window fills the pointer's monitor");
                 coveringWindow = target.Handle;
+                var timer = (System.Windows.Forms.Timer)typeof(RingForm)
+                    .GetField("focusTimer", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(ring);
                 RingSettings settings = RingSettings.CreateDefault();
                 foreach (int attempt in new[] { 0, 1, 2 })
                 {
@@ -1699,8 +1703,6 @@ namespace MD301Plus.Tests
                             "Gaming visibility recovery raises the covered ring again");
                     else
                     {
-                        var timer = (System.Windows.Forms.Timer)typeof(RingForm)
-                            .GetField("focusTimer", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(ring);
                         Stopwatch covered = Stopwatch.StartNew();
                         bool checkedWhileCovered = false;
                         EventHandler watchTick = delegate { if (covered.ElapsedMilliseconds >= 350) checkedWhileCovered = true; };
@@ -1732,6 +1734,23 @@ namespace MD301Plus.Tests
                 PumpUntil(delegate { return failure != null; }, "Report that the ring cannot rise above a covering surface");
                 Check(!ring.Visible && !ring.HasCapture, "An unrecoverable cover dismisses the ring and releases capture");
                 blockRaise = false;
+
+                failure = null;
+                int raised = 0;
+                ring.ShowMenu(settings, target.Handle, false);
+                Native.BringToTopmost(target.Handle);
+                EventHandler coverAgain = delegate
+                {
+                    if (ring.Visible && Native.TopLevelWindowAt(hub) == ring.Handle)
+                    {
+                        raised++;
+                        Native.BringToTopmost(target.Handle);
+                    }
+                };
+                timer.Tick += coverAgain;
+                try { PumpUntil(delegate { return failure != null; }, "Repeated fullscreen occlusion stops the z-order contest"); }
+                finally { timer.Tick -= coverAgain; }
+                Check(raised > 0 && !ring.Visible && !ring.HasCapture, "A repeatedly covered ring releases input after initially recovering");
 
                 ring.ShowMenu(settings, target.Handle, false);
                 Pump(250);

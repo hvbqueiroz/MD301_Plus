@@ -393,8 +393,8 @@ doesn't take focus from the game or keep the live ring open after you switch app
 Use **Borderless Windowed** or **Windowed** mode. A game in true exclusive
 fullscreen may prevent Windows from displaying desktop overlays. Games can also
 restrict shortcut or mouse input independently of whether the ring is visible.
-If Windows reports that the ring is still mostly covered after raising it, the
-ring closes rather than accepting a selection you can't see.
+If the ring stays mostly covered or another window repeatedly covers it again,
+the ring closes and releases input capture.
 
 ### Native media and Windows controls
 

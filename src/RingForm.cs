@@ -156,6 +156,7 @@ namespace MD301Plus
     {
         private const int VisibilityCheckMilliseconds = 200;
         private const int MajorityOfVisibilityPoints = (RingGeometry.ActionCount + 1) / 2 + 1;
+        private const int MaximumConsecutiveCovers = 3;
         private readonly Timer focusTimer;
         private readonly Stopwatch visibilityCheck = new Stopwatch();
         private readonly Func<Point, IntPtr> windowAt;
@@ -171,6 +172,7 @@ namespace MD301Plus
         private bool preview;
         private bool mediaActive;
         private int generation;
+        private int consecutiveCovers;
         internal event Action<RingAction, IntPtr, bool> ActionChosen;
         internal event Action CaptureClosed;
         internal event Action<Exception> OverlayFailed;
@@ -345,7 +347,13 @@ namespace MD301Plus
                 Show();
                 Native.BringToTopmost(Handle);
                 IntPtr cover;
-                if (IsCovered(MajorityOfVisibilityPoints, out cover)) throw HiddenRingError(cover);
+                // A mostly hidden ring would still consume input.
+                if (CountCoveredPoints(out cover) == MajorityOfVisibilityPoints)
+                {
+                    if (settings.KeepRingOnTop) throw HiddenRingError(cover);
+                    throw new InvalidOperationException("Windows is showing " + Native.Describe(cover) +
+                        " above every app, so the action ring would be hidden. Close Start, Search or Task View, then try again.");
+                }
                 Invalidate();
                 if (settings.KeepRingOnTop) visibilityCheck.Start();
                 focusTimer.Start();
@@ -365,12 +373,17 @@ namespace MD301Plus
         private void RestoreVisibility()
         {
             IntPtr cover;
-            if (!IsCovered(1, out cover)) return;
+            int coveredPoints = CountCoveredPoints(out cover);
+            consecutiveCovers = coveredPoints == MajorityOfVisibilityPoints ? consecutiveCovers + 1 : 0;
+            if (coveredPoints == 0) return;
             Exception failure;
             try
             {
-                Native.BringToTopmost(Handle);
-                if (!IsCovered(MajorityOfVisibilityPoints, out cover)) return;
+                if (consecutiveCovers < MaximumConsecutiveCovers)
+                {
+                    Native.BringToTopmost(Handle);
+                    if (CountCoveredPoints(out cover) < MajorityOfVisibilityPoints) return;
+                }
                 failure = HiddenRingError(cover);
             }
             catch (Win32Exception error) { failure = error; }
@@ -388,7 +401,7 @@ namespace MD301Plus
         }
 
         // Check the hub and action centers. Windows can keep some surfaces above the topmost band.
-        private bool IsCovered(int threshold, out IntPtr cover)
+        private int CountCoveredPoints(out IntPtr cover)
         {
             cover = IntPtr.Zero;
             IntPtr ringWindow = Handle;
@@ -404,9 +417,9 @@ namespace MD301Plus
                 IntPtr top = windowAt(new Point(geometry.Bounds.Left + (int)spot.X, geometry.Bounds.Top + (int)spot.Y));
                 if (top == ringWindow) continue;
                 if (top != IntPtr.Zero) cover = top;
-                if (++hidden == threshold) return true;
+                if (++hidden == MajorityOfVisibilityPoints) break;
             }
-            return false;
+            return hidden;
         }
 
         private void SetHovered(int index)
@@ -457,6 +470,7 @@ namespace MD301Plus
             unchecked { generation++; }
             focusTimer.Stop();
             visibilityCheck.Reset();
+            consecutiveCovers = 0;
             if (IsHandleCreated)
             {
                 batteryTip.Hide(this);
