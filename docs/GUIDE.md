@@ -383,6 +383,19 @@ The ring-first editor persists all eight positions and the button choice with
 **Save changes**. Filling the ring with a category changes actions, not the
 button assignment. Only DPI/keyboard-mode triggers need a matching Gear Link mapping.
 
+### Keep the ring visible while gaming
+
+Turn on **Keep action ring on top (gaming)** in Settings and select **Save changes**.
+The option is off by default. The ring is already topmost when it opens; this
+option also raises it again if another window covers it while it's open. It
+doesn't take focus from the game or keep the live ring open after you switch apps.
+
+Use **Borderless Windowed** or **Windowed** mode. A game in true exclusive
+fullscreen may prevent Windows from displaying desktop overlays. Games can also
+restrict shortcut or mouse input independently of whether the ring is visible.
+If Windows reports that the ring is still mostly covered after raising it, the
+ring closes rather than accepting a selection you can't see.
+
 ### Native media and Windows controls
 
 Choose **Media** in the action palette for seven native Windows keys and a Spotify launcher:
@@ -653,9 +666,12 @@ Windows will not install the unsigned package directly; upload it in the
    `Version <app-version>` on its own line, and keep the total under 1,500
    characters. Edit `src\Assets\MD301Icon.png` in the same PR if the artwork
    changes. CI generates the 300 x 300 Store listing icon from that source.
+   To replace the English (United States) Store description, also add
+   `store\descriptions\<app-version>.txt` (UTF-8 plain text, up to 10,000
+   characters). Omit that file to keep the published description.
 2. Merge only after **Build, test and package** passes. After a successful
    merged build on `main`, Actions submits the tested MSIX, English (United
-   States) release notes, and tile icon. A normal PR without a version bump,
+   States) release notes, tile icon, and description if provided. A normal PR without a version bump,
    a PR check, or a release tag cannot trigger a submission. This starts with
    releases **after 1.3.2**; the existing 1.3.2 update stays manual. GitHub
    Releases still use tags independently of Store publishing.

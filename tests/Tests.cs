@@ -270,6 +270,8 @@ namespace MD301Plus.Tests
             Control options = header.GetControlFromPosition(0, 1);
             Label subtitle = (Label)options.Controls["SettingsSubtitle"];
             CheckBox sideways = (CheckBox)options.Controls["HorizontalScroll"];
+            Control titleRow = header.GetControlFromPosition(0, 0);
+            CheckBox keepOnTop = (CheckBox)titleRow.Controls["KeepRingOnTop"];
             Label version = (Label)header.GetControlFromPosition(1, 1);
             Check(version.Name == "AppVersion" && version.Visible && version.Text == AppInfo.DisplayVersion,
                 "Settings shows the app version");
@@ -280,6 +282,8 @@ namespace MD301Plus.Tests
                 Check(subtitle.PreferredWidth <= subtitle.Width && options.ClientRectangle.Contains(subtitle.Bounds),
                     "The settings subtitle fits beside " + text);
                 Check(options.ClientRectangle.Contains(sideways.Bounds), "The horizontal scrolling checkbox fits beside " + text);
+                Check(keepOnTop.Visible && titleRow.ClientRectangle.Contains(keepOnTop.Bounds) &&
+                    keepOnTop.Width >= keepOnTop.PreferredSize.Width, "The gaming option fits beside " + text);
                 Check(header.ClientRectangle.Contains(version.Bounds) && version.Width >= version.PreferredWidth &&
                     version.Left >= options.Right, text + " is fully visible beside the settings options (bounds " + version.Bounds + ")");
             }
@@ -386,14 +390,19 @@ namespace MD301Plus.Tests
             RingSettings loaded = store.Load();
             Check(loaded.Actions.Count == 8 && loaded.Actions[7].Command == "Win+Shift+S", "JSON round trip");
             Check(!loaded.HorizontalScroll, "Existing settings leave horizontal scrolling off");
+            Check(!loaded.KeepRingOnTop, "Existing settings leave gaming visibility recovery off");
             loaded.HorizontalScroll = true;
+            loaded.KeepRingOnTop = true;
             loaded.Trigger = "Ctrl+Shift+F9";
             loaded.Actions[1] = new RingAction { Label = "Website", Kind = "launch", Command = "https://example.com", Icon = "launch" };
             store.Save(loaded);
             Check(store.Load().Actions[1].Kind == "launch", "Atomic replacement stores launcher");
             Check(store.Load().Copy().HorizontalScroll, "Horizontal scrolling survives save, load and copy");
+            Check(store.Load().Copy().KeepRingOnTop, "Gaming visibility recovery survives save, load and copy");
+            loaded.KeepRingOnTop = false;
             loaded.Actions[2] = RingAction.OpenSettings();
             store.Save(loaded);
+            Check(!store.Load().KeepRingOnTop, "Disabling gaming visibility recovery persists");
             Check(store.Load().Actions[2].Kind == "settings" && store.Load().Actions[2].Command == "",
                 "The built-in Settings shortcut persists without an installation-specific path");
             RingSettings media = defaults.Copy();
@@ -1119,7 +1128,8 @@ namespace MD301Plus.Tests
                 Check(form.Font.SizeInPoints >= 11, "The editor uses an easier-to-read base text size");
                 TableLayoutPanel layout = (TableLayoutPanel)form.Controls[0];
                 TableLayoutPanel header = (TableLayoutPanel)layout.GetControlFromPosition(0, 0);
-                Label heading = (Label)header.GetControlFromPosition(0, 0);
+                TableLayoutPanel titleRow = (TableLayoutPanel)header.GetControlFromPosition(0, 0);
+                Label heading = (Label)titleRow.GetControlFromPosition(0, 0);
                 Check(heading.Height >= heading.Font.Height, "The settings heading fits at the current display DPI");
                 CheckHeaderFits(header);
                 foreach (Control control in layout.Controls)
@@ -1202,6 +1212,10 @@ namespace MD301Plus.Tests
                     "Horizontal scrolling is visible and off in Settings by default");
                 sideways.Checked = true;
                 Check(form.ReadSettings().HorizontalScroll, "The checkbox updates the settings draft");
+                CheckBox keepOnTop = (CheckBox)form.Controls.Find("KeepRingOnTop", true)[0];
+                Check(!keepOnTop.Checked, "The gaming option is off by default in Settings");
+                keepOnTop.Checked = true;
+                Check(form.ReadSettings().KeepRingOnTop, "Checking the gaming option updates the draft");
                 sideways.Checked = false;
                 CheckStartupFooter(form);
                 using (Bitmap image = new Bitmap(layout.Width, layout.Height))
@@ -1643,6 +1657,47 @@ namespace MD301Plus.Tests
                 }
             }
             Console.WriteLine("PASS: native hotkeys, conflicts, cleanup, non-activating overlay, selection and cancellation");
+            TestRingVisibilityRecovery();
+        }
+
+        private static void TestRingVisibilityRecovery()
+        {
+            foreach (bool enabled in new[] { false, true })
+            using (RingForm ring = new RingForm())
+            using (Form cover = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false })
+            {
+                IntPtr foreground = Native.GetForegroundWindow();
+                RingSettings settings = RingSettings.CreateDefault();
+                settings.KeepRingOnTop = enabled;
+                ring.ShowMenu(settings, foreground, false);
+                Rectangle bounds = ring.Bounds;
+                Point center = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+                Rectangle screen = Screen.FromPoint(center).Bounds;
+                Check(Native.SetWindowPos(cover.Handle, new IntPtr(-1), screen.Left, screen.Top, screen.Width, screen.Height,
+                    0x0040 | 0x0010), "Show a competing borderless fullscreen window without activation");
+                Check(Native.TopLevelWindowAt(center) == cover.Handle, "The competing window covers the open ring");
+                if (enabled)
+                    PumpUntil(delegate { return Native.TopLevelWindowAt(center) == ring.Handle; },
+                        "Gaming visibility recovery raises the covered ring again");
+                else
+                {
+                    Pump(350);
+                    Check(Native.TopLevelWindowAt(center) == cover.Handle, "Without the option the ring is not raised again");
+                }
+                Check(ring.Visible, "The live ring stays open during the z-order check (enabled=" + enabled +
+                    ", foreground before=" + foreground + ", after=" + Native.GetForegroundWindow() + ")");
+                Check(Native.GetForegroundWindow() == foreground && !ring.ContainsFocus,
+                    "Visibility recovery does not activate the ring");
+            }
+            using (RingForm ring = new RingForm())
+            using (HotkeyWindow inactive = new HotkeyWindow())
+            {
+                RingSettings settings = RingSettings.CreateDefault();
+                settings.KeepRingOnTop = true;
+                ring.ShowMenu(settings, inactive.Handle, false);
+                PumpUntil(delegate { return !ring.Visible; }, "Gaming visibility recovery still dismisses the ring when its target is not in front");
+            }
+            Console.WriteLine("PASS: live ring keeps default z-order behavior or recovers above a borderless fullscreen window without activation");
         }
 
         private static void TestG305Setup(string directory)

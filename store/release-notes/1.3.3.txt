@@ -1,0 +1,3 @@
+Version 1.3.3
+- Added an optional setting that brings the action ring back to the front if a windowed or borderless game covers it. It is off by default and does not steal focus.
+- Updated the Store listing to explain mouse and keyboard triggers and highlight the Logitech G305 X SUPERLIGHT alongside the ASUS ProArt MD301.

@@ -124,6 +124,7 @@ namespace MD301Plus
             icon = CreateIcon();
             ring = new RingForm { Icon = icon };
             ring.ActionChosen += ChooseAction;
+            ring.OverlayFailed += delegate(Exception error) { ReportActionError("Cannot keep the action ring visible", error); };
             ring.CaptureClosed += FinishDeferredMouseRearm;
             battery = new MouseBattery();
             battery.Changed += ShowBattery;

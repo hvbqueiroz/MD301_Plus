@@ -1,7 +1,8 @@
 # MD301 Plus
 
-Press a mouse button, and a ring of shortcuts opens at the pointer. Click one to
-run it. Setup guidance is included for the ASUS ProArt MD301 and Logitech G305 X SUPERLIGHT.
+Open a customizable shortcut ring at your pointer with a standard mouse button
+or keyboard shortcut. No specific mouse is required. Model-specific setup and
+battery readings are available for the ASUS ProArt MD301 and Logitech G305 X SUPERLIGHT.
 
 Free to use. No ads, subscriptions, or in-app purchases.
 

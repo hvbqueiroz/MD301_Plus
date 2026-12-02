@@ -9,6 +9,7 @@ $ErrorActionPreference = 'Stop'
 $product = '9PG3VJDNT81F'
 $appUri = "https://manage.devcenter.microsoft.com/v1.0/my/applications/$product"
 $overview = "https://partner.microsoft.com/en-us/dashboard/products/$product/overview"
+$description = $null
 
 function Write-StoreResult([string]$Message) {
     Write-Output $Message
@@ -49,6 +50,13 @@ if ($Mode -ne 'CheckAccess') {
     if ($notes.Length -gt 1500 -or ($notes -split '\r?\n', 2)[0] -cne "Version $Version" -or
         $notes.Length -le "Version $Version".Length) {
         throw "Store release notes must start with 'Version $Version', include release details, and fit in 1500 characters."
+    }
+    $descriptionPath = Join-Path $Bundle 'description.txt'
+    if (Test-Path -LiteralPath $descriptionPath) {
+        $description = ([string](Get-Content -LiteralPath $descriptionPath -Raw -Encoding UTF8)).Trim()
+        if ($description.Length -eq 0 -or $description.Length -gt 10000) {
+            throw 'The Store description must be nonempty and fit in 10,000 characters.'
+        }
     }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -152,6 +160,7 @@ $draft.applicationPackages = @($draft.applicationPackages) + @{
     minimumDirectXVersion = $oldPackage.minimumDirectXVersion; minimumSystemRam = $oldPackage.minimumSystemRam
 }
 $listing.releaseNotes = $notes
+if ($null -ne $description) { $listing.description = $description }
 $images = @($listing.images | Where-Object { $_ })
 foreach ($image in $images) {
     if ($image.imageType -eq 'Icon') { $image.fileStatus = 'PendingDelete' }
@@ -168,6 +177,7 @@ $updated = Invoke-StoreRequest "Updating draft $id" @{
 }
 if ($updated.id -ne $id -or $updated.status -ne 'PendingCommit' -or
     ([string]$updated.listings.'en-us'.baseListing.releaseNotes).Trim() -cne $notes -or
+    ($null -ne $description -and ([string]$updated.listings.'en-us'.baseListing.description).Trim() -cne $description) -or
     !($updated.applicationPackages | Where-Object { $_.fileName -ceq $packageName -and $_.fileStatus -eq 'PendingUpload' }) -or
     !($updated.listings.'en-us'.baseListing.images | Where-Object { $_.fileName -ceq $iconName -and $_.fileStatus -eq 'PendingUpload' })) {
     throw "Partner Center did not confirm the requested changes to draft $id. It was not submitted."

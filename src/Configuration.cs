@@ -146,6 +146,9 @@ namespace MD301Plus
         [DataMember(Name = "horizontalScroll", EmitDefaultValue = false, Order = 5)]
         public bool HorizontalScroll { get; set; }
 
+        [DataMember(Name = "keepRingOnTop", EmitDefaultValue = false, Order = 6)]
+        public bool KeepRingOnTop { get; set; }
+
         internal const string G305X = "g305-x-superlight";
         internal const string MD301 = "md301";
 
@@ -212,7 +215,7 @@ namespace MD301Plus
             RingSettings result = new RingSettings
             {
                 Version = Version, Trigger = Trigger, Button = Button, MouseModel = MouseModel,
-                HorizontalScroll = HorizontalScroll, Actions = new List<RingAction>()
+                HorizontalScroll = HorizontalScroll, KeepRingOnTop = KeepRingOnTop, Actions = new List<RingAction>()
             };
             foreach (RingAction action in Actions)
                 result.Actions.Add(action.Copy());
