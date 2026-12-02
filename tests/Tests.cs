@@ -61,6 +61,10 @@ namespace MD301Plus.Tests
         private static extern int GetWindowLong(IntPtr window, int index);
 
         [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetForegroundWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
 
         [STAThread]
@@ -1662,40 +1666,73 @@ namespace MD301Plus.Tests
 
         private static void TestRingVisibilityRecovery()
         {
-            foreach (bool enabled in new[] { false, true })
-            using (RingForm ring = new RingForm())
+            IntPtr previousForeground = Native.GetForegroundWindow();
+            Rectangle screen = Screen.FromPoint(Cursor.Position).Bounds;
+            bool blockRaise = false;
+            IntPtr coveringWindow = IntPtr.Zero;
+            using (Form target = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false,
+                StartPosition = FormStartPosition.Manual, Bounds = screen })
             using (Form cover = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false })
+            using (RingForm ring = new RingForm(delegate(Point point)
             {
-                IntPtr foreground = Native.GetForegroundWindow();
+                return blockRaise ? coveringWindow : Native.TopLevelWindowAt(point);
+            }))
+            {
+                target.Show();
+                SetForegroundWindow(target.Handle);
+                PumpUntil(delegate { return Native.GetForegroundWindow() == target.Handle; },
+                    "The borderless fullscreen test window is the foreground target");
+                Check(target.Bounds == screen, "The test window fills the pointer's monitor");
+                coveringWindow = target.Handle;
                 RingSettings settings = RingSettings.CreateDefault();
-                settings.KeepRingOnTop = enabled;
-                ring.ShowMenu(settings, foreground, false);
-                Rectangle bounds = ring.Bounds;
-                Point center = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
-                Rectangle screen = Screen.FromPoint(center).Bounds;
-                Check(Native.SetWindowPos(cover.Handle, new IntPtr(-1), screen.Left, screen.Top, screen.Width, screen.Height,
-                    0x0040 | 0x0010), "Show a competing borderless fullscreen window without activation");
-                Check(Native.TopLevelWindowAt(center) == cover.Handle, "The competing window covers the open ring");
-                if (enabled)
-                    PumpUntil(delegate { return Native.TopLevelWindowAt(center) == ring.Handle; },
-                        "Gaming visibility recovery raises the covered ring again");
-                else
+                foreach (int attempt in new[] { 0, 1, 2 })
                 {
-                    Pump(350);
-                    Check(Native.TopLevelWindowAt(center) == cover.Handle, "Without the option the ring is not raised again");
+                    if (attempt != 0) settings.KeepRingOnTop = attempt == 1;
+                    ring.ShowMenu(settings, target.Handle, false);
+                    Rectangle bounds = ring.Bounds;
+                    Point center = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+                    Native.BringToTopmost(target.Handle);
+                    Check(Native.TopLevelWindowAt(center) == target.Handle, "The foreground fullscreen window covers the open ring");
+                    if (settings.KeepRingOnTop)
+                        PumpUntil(delegate { return Native.TopLevelWindowAt(center) == ring.Handle; },
+                            "Gaming visibility recovery raises the covered ring again");
+                    else
+                    {
+                        Pump(350);
+                        Check(Native.TopLevelWindowAt(center) == target.Handle, "With recovery off the ring is not raised again");
+                    }
+                    Check(ring.Visible && !ring.ContainsFocus && Native.GetForegroundWindow() == target.Handle,
+                        "Visibility recovery does not activate the ring");
+                    ring.CloseMenu();
                 }
-                Check(ring.Visible, "The live ring stays open during the z-order check (enabled=" + enabled +
-                    ", foreground before=" + foreground + ", after=" + Native.GetForegroundWindow() + ")");
-                Check(Native.GetForegroundWindow() == foreground && !ring.ContainsFocus,
-                    "Visibility recovery does not activate the ring");
-            }
-            using (RingForm ring = new RingForm())
-            using (HotkeyWindow inactive = new HotkeyWindow())
-            {
-                RingSettings settings = RingSettings.CreateDefault();
+
                 settings.KeepRingOnTop = true;
-                ring.ShowMenu(settings, inactive.Handle, false);
-                PumpUntil(delegate { return !ring.Visible; }, "Gaming visibility recovery still dismisses the ring when its target is not in front");
+                ring.ShowMenu(settings, target.Handle, false);
+                Rectangle ringBounds = ring.Bounds;
+                Point hub = new Point(ringBounds.Left + ringBounds.Width / 2, ringBounds.Top + ringBounds.Height / 2);
+                Rectangle bubble = ring.AccessibilityObject.GetChild(0).Bounds;
+                Point action = new Point(bubble.Left + bubble.Width / 2, bubble.Top + bubble.Height / 2);
+                Check(Native.SetWindowPos(cover.Handle, new IntPtr(-1), action.X - 15, action.Y - 15, 30, 30,
+                    0x0040 | 0x0010), "Cover one action without activating another window");
+                Check(Native.TopLevelWindowAt(hub) == ring.Handle && Native.TopLevelWindowAt(action) == cover.Handle,
+                    "The action is covered even though the hub is visible");
+                PumpUntil(delegate { return Native.TopLevelWindowAt(action) == ring.Handle; }, "Recover above a partially covered action");
+
+                Exception failure = null;
+                ring.OverlayFailed += delegate(Exception error) { failure = error; };
+                blockRaise = true;
+                PumpUntil(delegate { return failure != null; }, "Report that the ring cannot rise above a covering surface");
+                Check(!ring.Visible && !ring.HasCapture, "An unrecoverable cover dismisses the ring and releases capture");
+                blockRaise = false;
+
+                ring.ShowMenu(settings, target.Handle, false);
+                Pump(250);
+                Check(ring.Visible && Native.GetForegroundWindow() == target.Handle, "The ring remains open while its target stays in front");
+                SetForegroundWindow(cover.Handle);
+                PumpUntil(delegate { return Native.GetForegroundWindow() == cover.Handle && !ring.Visible; },
+                    "Switching to another app dismisses the ring without stealing focus");
+                Check(!ring.HasCapture, "Changing the foreground releases capture");
+                if (previousForeground != IntPtr.Zero && Native.IsWindow(previousForeground)) SetForegroundWindow(previousForeground);
             }
             Console.WriteLine("PASS: live ring keeps default z-order behavior or recovers above a borderless fullscreen window without activation");
         }

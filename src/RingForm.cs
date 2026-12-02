@@ -158,6 +158,7 @@ namespace MD301Plus
         private const int MajorityOfVisibilityPoints = (RingGeometry.ActionCount + 1) / 2 + 1;
         private readonly Timer focusTimer;
         private readonly Stopwatch visibilityCheck = new Stopwatch();
+        private readonly Func<Point, IntPtr> windowAt;
         private readonly ToolTip batteryTip = new ToolTip { InitialDelay = 350, AutoPopDelay = 10000 };
         private RingGeometry geometry;
         private RingSettings settings;
@@ -231,8 +232,9 @@ namespace MD301Plus
             }
         }
 
-        internal RingForm()
+        internal RingForm(Func<Point, IntPtr> windowAt = null)
         {
+            this.windowAt = windowAt ?? Native.TopLevelWindowAt;
             Text = "MD301 Plus action ring";
             AccessibleName = "MD301 Plus action ring";
             AccessibleDescription = Description;
@@ -399,7 +401,7 @@ namespace MD301Plus
                     RectangleF bubble = geometry.Bubble(i);
                     spot = new PointF(bubble.X + bubble.Width / 2, bubble.Y + bubble.Height / 2);
                 }
-                IntPtr top = Native.TopLevelWindowAt(new Point(geometry.Bounds.Left + (int)spot.X, geometry.Bounds.Top + (int)spot.Y));
+                IntPtr top = windowAt(new Point(geometry.Bounds.Left + (int)spot.X, geometry.Bounds.Top + (int)spot.Y));
                 if (top == ringWindow) continue;
                 if (top != IntPtr.Zero) cover = top;
                 if (++hidden == threshold) return true;
