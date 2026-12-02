@@ -114,7 +114,7 @@ namespace MD301Plus
             titleRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             titleRow.Controls.Add(new Label
             {
-                Text = "MD301 Plus  /  Your action ring", Font = new Font("Segoe UI Semibold", 22),
+                Text = "MD301 Plus", Font = new Font("Segoe UI Semibold", 22),
                 ForeColor = Theme.Accent, Dock = DockStyle.Fill, AutoEllipsis = true
             }, 0, 0);
             header.Controls.Add(titleRow, 0, 0);
